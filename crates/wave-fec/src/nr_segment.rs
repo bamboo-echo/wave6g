@@ -166,6 +166,74 @@ impl TbSegmenter {
             .collect()
     }
 
+    /// 分段、编码并按每段 `E` 做带 filler 跳过与 limited buffer 的速率匹配。
+    ///
+    /// # Panics
+    ///
+    /// `e_per_block.len() != C` 或传输块长度不对时 panic。
+    #[must_use]
+    pub fn encode_rate_matched(
+        &self,
+        tb: &[u8],
+        e_per_block: &[usize],
+        rv: usize,
+        qm: usize,
+        ncb: usize,
+    ) -> Vec<Vec<u8>> {
+        assert_eq!(e_per_block.len(), self.c, "每段的 E 个数必须等于 C");
+        self.encode(tb)
+            .iter()
+            .enumerate()
+            .map(|(r, cw)| self.code.rate_match_limited(cw, self.filler[r], e_per_block[r], rv, qm, ncb))
+            .collect()
+    }
+
+    /// 软解速率匹配、LDPC 解码、CRC24B 校验后重组传输块。
+    ///
+    /// `llrs[r]` 是第 `r` 段长度 `E_r` 的 LLR；`ncb` 与编码端一致。
+    #[must_use]
+    pub fn decode_rate_matched(
+        &self,
+        llrs: &[Vec<f32>],
+        e_per_block: &[usize],
+        rv: usize,
+        qm: usize,
+        ncb: usize,
+        iters: usize,
+    ) -> Option<Vec<u8>> {
+        if llrs.len() != self.c || e_per_block.len() != self.c {
+            return None;
+        }
+        let mut tb = Vec::new();
+        for (r, llr) in llrs.iter().enumerate() {
+            if llr.len() != e_per_block[r] {
+                return None;
+            }
+            let full = self.code.rate_dematch_limited(
+                llr,
+                e_per_block[r],
+                rv,
+                qm,
+                ncb,
+                self.filler[r],
+            );
+            let result = self.code.decode_f32(&full, iters);
+            if !result.converged {
+                return None;
+            }
+            let start = self.filler[r];
+            let len = self.payload_lens[r];
+            if self.has_block_crc() {
+                let end = start + len + 24;
+                if end > result.bits.len() || !check_crc24b(&result.bits[start..end]) {
+                    return None;
+                }
+            }
+            tb.extend_from_slice(&result.bits[start..start + len]);
+        }
+        Some(tb)
+    }
+
     /// 解码每段完整码字的 LLR，校验 CRC24B 后拼回传输块。
     ///
     /// 任一段 CRC 失败、或 LLR 长度不对时返回 `None`。
@@ -239,6 +307,70 @@ mod tests {
         let llrs: Vec<Vec<f32>> = cws.iter().map(|cw| clean_llr(cw)).collect();
         let out = seg.decode(&llrs, 20).expect("干净码字应通过 CRC24B");
         assert_eq!(out, tb);
+    }
+
+    #[test]
+    fn rate_matched_small_tb_repeats_over_filler() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 500);
+        let tb = payload(500);
+        let e = [2000usize];
+        let ncb = seg.n() - 2 * seg.z();
+        let cws = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let llrs: Vec<Vec<f32>> = cws
+            .iter()
+            .map(|cw| {
+                cw.iter()
+                    .map(|&b| if b == 0 { 4.0 } else { -4.0 })
+                    .collect()
+            })
+            .collect();
+        let out = seg
+            .decode_rate_matched(&llrs, &e, 0, 2, ncb, 20)
+            .expect("带 filler 跳过的速率匹配应可解");
+        assert_eq!(out, tb);
+    }
+
+    #[test]
+    fn rate_matched_large_tb_with_limited_buffer() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+        let tb = payload(9000);
+        let e = [8000usize, 8000];
+        let ncb = 8000usize;
+        let cws = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let llrs: Vec<Vec<f32>> = cws
+            .iter()
+            .map(|cw| {
+                cw.iter()
+                    .map(|&b| if b == 0 { 4.0 } else { -4.0 })
+                    .collect()
+            })
+            .collect();
+        let out = seg
+            .decode_rate_matched(&llrs, &e, 0, 2, ncb, 20)
+            .expect("8000 位软缓冲应足够");
+        assert_eq!(out, tb);
+    }
+
+    #[test]
+    fn too_small_limited_buffer_fails_crc() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+        let tb = payload(9000);
+        let e = [1000usize, 1000];
+        let ncb = 1000usize;
+        let cws = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let llrs: Vec<Vec<f32>> = cws
+            .iter()
+            .map(|cw| {
+                cw.iter()
+                    .map(|&b| if b == 0 { 4.0 } else { -4.0 })
+                    .collect()
+            })
+            .collect();
+        assert!(
+            seg.decode_rate_matched(&llrs, &e, 0, 2, ncb, 20)
+                .is_none(),
+            "1000 位缓冲丢掉了太多系统位，应拒绝"
+        );
     }
 
     #[test]

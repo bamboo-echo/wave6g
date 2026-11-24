@@ -56,13 +56,33 @@
    BG1 `{0,17,33,56}Z`、BG2 `{0,13,25,43}Z`。
 3. 按 `Qm` 做 bit interleaving（38.212 5.4.2.2）。
 
-当前假设无 limited buffer（`Ncb = N-2Z`），也没有 filler 位。
+当前实现 `rate_match_limited(cw, filler, E, rv, Qm, Ncb)`：
 
-反向 `rate_dematch(llr, E, rv, Qm)` 把 `E` 个 LLR 解交织、按同一 `k0`
-填回长度 `N` 的缓冲：前 `2Z` 打孔位置填 0（擦除），重复到同一位置时 LLR
-相加。闭环测试用 BG1 z=64、`E=1500`、Qm=2，`rate_match → 加 LLR →
-rate_dematch → decode_f32` 恢复全部信息位。这是位置和符号的闭环，不是
-第三方 LLR 向量。
+- `filler` 是码块最前面已知为 0 的位数；选取循环缓冲时跳过这些位置。
+- `Ncb` 由调用方显式给出（≤ `N-2Z`），超出 `Ncb` 的位置不传。
+- 旧接口 `rate_match(...)` 等价于 `filler=0, Ncb=N-2Z`，已有对拍向量不变。
+
+反向 `rate_dematch_limited(...)` 把 `E` 个 LLR 解交织、按同样的跳位规则填回
+长度 `N` 的缓冲：filler 位置直接置 `+1e6`（已知 0），打孔位置保持 0（擦除），
+重复位置 LLR 相加。旧接口同样等价于 `filler=0, Ncb=N-2Z`。
+
+闭环测试三档：
+
+- BG1 500 bit、filler=28、E=2000（超过可传长度，发生重复），解码还原；
+- BG1 9000 bit 两段、`Ncb=8000`、每段 E=8000，解码 + CRC24B 还原；
+- 同码但 `Ncb=1000`、E=1000：系统位丢太多，CRC 拒绝，返回 `None`。
+
+`Ncb` 不是自动从 TBS_LBRM 推的；这一层只实现缓冲形状，不实现高层 HARQ 参数。
+
+集成读数（50 次编码 / 50 次解码，原始 `docs/results-m1-nr-lbrm.txt`）：
+
+| 基图 | TB | C | Z | Ncb | E0 | 编码 | 解码（20 轮上限） |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BG1 | 500 | 1 | 24 | 1584 | 2000 | 56.8 Mbps | 16.8 Mbps |
+| BG1 | 9000 | 2 | 208 | 8000 | 8000 | 60.7 Mbps | 12.6 Mbps |
+| BG2 | 8000 | 3 | 288 | 12000 | 9000 | 35.8 Mbps | 7.7 Mbps |
+
+E0 是第一段的 E；解码 Mbps 按 TB 信息位算，含 20 轮上限。
 
 ## 码块分段（38.212 5.2.2，DL-SCH 形状）
 
@@ -183,10 +203,10 @@ FER 2%，f32 是 0。读数 `docs/results-m1-nr-ber-i8.txt`。C ABI 只收
 
 ## 未做 / 边界
 
-- **没有做速率匹配的 limited buffer / filler 跳过**：`Ncb` 固定为 `N-2Z`；
-  `TbSegmenter` 的 filler 只存在于编码信息位里，`rate_match` 不会跳过它。
-- **没有做 TB CRC24A 的添加**：分段器输入是已经带 TB CRC 的块；也没有做
-  CB 级速率匹配/软缓冲的 HARQ 合并。
+- **`Ncb` 是显式参数，不自动从 TBS_LBRM 推导**：没有高层 HARQ 软缓冲公式，
+  也没有多 RV 的软合并；只实现了带 filler 跳过的循环缓冲形状。
+- **没有做 TB CRC24A 的添加**：分段器输入是已经带 TB CRC 的块；`C=1` 时也
+  没有块级 CRC，此时只能靠上游 TB CRC 兜底。
 - **BG2 只做 Kb=10**：`Kb=6/8/9` 的分段与 filler bits 未做。
 - 解码器单路仍是标量；AVX2 有 8 路 f32 和 16 路 i8 批解码，但没有消息级
   per-lane 冻结掩码。

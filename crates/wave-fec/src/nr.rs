@@ -509,10 +509,10 @@ impl NrCode {
         }
     }
 
-    /// 38.212 5.4.2 速率匹配（无 limited buffer，`Ncb = N - 2Z`）。
+    /// 38.212 5.4.2 速率匹配的简化入口：`filler=0`、`Ncb=N-2Z`。
     ///
-    /// 输入是完整码字（含前 `2Z` 系统位）；先打孔，再按 `rv` 起点在循环缓冲
-    /// 取 `out_len` 位，最后按 `Qm` 做 bit interleaving。
+    /// 没有 filler 跳过与 limited buffer 时用这个；需要时用
+    /// [`Self::rate_match_limited`]。
     ///
     /// # Panics
     ///
@@ -520,29 +520,113 @@ impl NrCode {
     /// `out_len % Qm != 0` 时 panic。
     #[must_use]
     pub fn rate_match(&self, cw: &[u8], out_len: usize, rv: usize, qm: usize) -> Vec<u8> {
+        self.rate_match_limited(cw, 0, out_len, rv, qm, self.n - 2 * self.z)
+    }
+
+    /// 带 filler 跳过与 limited buffer 的速率匹配。
+    ///
+    /// `filler` 是码字最前面已知为 0 的 filler 位数（来自码块分段）；
+    /// `ncb` 是循环缓冲可用长度，调用方按 38.212 的 `Ncb` 传入，上限
+    /// `N-2Z`。选取时跳过 filler 和超出 `ncb` 的位置。
+    ///
+    /// # Panics
+    ///
+    /// 参数非法、`ncb` 超出 `N-2Z`、或缓冲里没有可传比特时 panic。
+    #[must_use]
+    pub fn rate_match_limited(
+        &self,
+        cw: &[u8],
+        filler: usize,
+        out_len: usize,
+        rv: usize,
+        qm: usize,
+        ncb: usize,
+    ) -> Vec<u8> {
         assert_eq!(cw.len(), self.n);
+        assert!(filler <= self.k, "filler 不能超过 K");
+        assert!(ncb > 0 && ncb <= self.n - 2 * self.z, "Ncb 超出可用缓冲");
         assert!(rv <= 3, "rv 只有 0..3");
         assert!(matches!(qm, 1 | 2 | 4 | 6 | 8), "Qm 不支持 {qm}");
         assert_eq!(out_len % qm, 0, "E 必须是 Qm 的整数倍");
 
-        let z = self.z;
-        let d = &cw[2 * z..];
-        let ncb = d.len();
-        let k0 = match self.bg {
-            BaseGraph::Bg1 => [0, 17, 33, 56][rv] * z,
-            BaseGraph::Bg2 => [0, 13, 25, 43][rv] * z,
-        };
-        let mut selected = vec![0u8; out_len];
-        for (t, b) in selected.iter_mut().enumerate() {
-            *b = d[(t + k0) % ncb];
-        }
-
+        let indices = self.selection_indices(filler, out_len, rv, ncb);
+        let selected: Vec<u8> = indices.iter().map(|&i| cw[i]).collect();
         let cols = out_len / qm;
         let mut out = vec![0u8; out_len];
         for i in 0..qm {
             for j in 0..cols {
                 out[i + qm * j] = selected[i * cols + j];
             }
+        }
+        out
+    }
+
+    /// 与 [`Self::rate_match_limited`] 对应的软解速率匹配。
+    ///
+    /// filler 位置直接置为 `+1e6`（已知 0），打孔位置保持 0（擦除），
+    /// 重复位置 LLR 相加。
+    ///
+    /// # Panics
+    ///
+    /// 参数非法或 `llr.len() != out_len` 时 panic。
+    #[must_use]
+    pub fn rate_dematch_limited(
+        &self,
+        llr: &[f32],
+        out_len: usize,
+        rv: usize,
+        qm: usize,
+        ncb: usize,
+        filler: usize,
+    ) -> Vec<f32> {
+        assert_eq!(llr.len(), out_len, "LLR 长度必须等于 E");
+        assert!(filler <= self.k, "filler 不能超过 K");
+        assert!(ncb > 0 && ncb <= self.n - 2 * self.z, "Ncb 超出可用缓冲");
+        assert!(rv <= 3, "rv 只有 0..3");
+        assert!(matches!(qm, 1 | 2 | 4 | 6 | 8), "Qm 不支持 {qm}");
+        assert_eq!(out_len % qm, 0, "E 必须是 Qm 的整数倍");
+
+        let cols = out_len / qm;
+        let mut selected = vec![0.0f32; out_len];
+        for i in 0..qm {
+            for j in 0..cols {
+                selected[i * cols + j] = llr[i + qm * j];
+            }
+        }
+        let indices = self.selection_indices(filler, out_len, rv, ncb);
+        let mut full = vec![0.0f32; self.n];
+        for (&index, &value) in indices.iter().zip(&selected) {
+            full[index] += value;
+        }
+        for value in full.iter_mut().take(filler) {
+            *value = 1.0e6;
+        }
+        full
+    }
+
+    /// 循环缓冲里实际被选取的码字下标，已跳过 filler 和 `Ncb` 之外的位置。
+    fn selection_indices(
+        &self,
+        filler: usize,
+        out_len: usize,
+        rv: usize,
+        ncb: usize,
+    ) -> Vec<usize> {
+        let start = 2 * self.z;
+        let k0 = match self.bg {
+            BaseGraph::Bg1 => [0, 17, 33, 56][rv] * self.z,
+            BaseGraph::Bg2 => [0, 13, 25, 43][rv] * self.z,
+        } % ncb;
+        let eligible = (start..start + ncb).filter(|&i| i >= filler).count();
+        assert!(eligible > 0, "缓冲里没有可传比特（filler 占满 Ncb）");
+        let mut out = Vec::with_capacity(out_len);
+        let mut step = 0usize;
+        while out.len() < out_len {
+            let index = (k0 + step) % ncb + start;
+            if index >= filler {
+                out.push(index);
+            }
+            step += 1;
         }
         out
     }
@@ -557,29 +641,7 @@ impl NrCode {
     /// `llr.len() != out_len`、`rv > 3`、`Qm` 非法或 `out_len % Qm != 0` 时 panic。
     #[must_use]
     pub fn rate_dematch(&self, llr: &[f32], out_len: usize, rv: usize, qm: usize) -> Vec<f32> {
-        assert_eq!(llr.len(), out_len, "LLR 长度必须等于 E");
-        assert!(rv <= 3, "rv 只有 0..3");
-        assert!(matches!(qm, 1 | 2 | 4 | 6 | 8), "Qm 不支持 {qm}");
-        assert_eq!(out_len % qm, 0, "E 必须是 Qm 的整数倍");
-
-        let z = self.z;
-        let ncb = self.n - 2 * z;
-        let k0 = match self.bg {
-            BaseGraph::Bg1 => [0, 17, 33, 56][rv] * z,
-            BaseGraph::Bg2 => [0, 13, 25, 43][rv] * z,
-        };
-        let cols = out_len / qm;
-        let mut selected = vec![0.0f32; out_len];
-        for i in 0..qm {
-            for j in 0..cols {
-                selected[i * cols + j] = llr[i + qm * j];
-            }
-        }
-        let mut full = vec![0.0f32; self.n];
-        for (t, &value) in selected.iter().enumerate() {
-            full[2 * z + (t + k0) % ncb] += value;
-        }
-        full
+        self.rate_dematch_limited(llr, out_len, rv, qm, self.n - 2 * self.z, 0)
     }
 }
 

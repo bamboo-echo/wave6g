@@ -24,6 +24,7 @@ fn main() {
         "ldpc" => ldpc(),
         "nr" => nr(),
         "nr_segment" => nr_segment(),
+        "nr_lbrm" => nr_lbrm(),
         "nrber" => nrber(),
         "nrber_i8" => nrber_i8(),
         "polar" => polar(),
@@ -89,6 +90,56 @@ fn scratch_ab() {
             "scratch,trial={trial},alloc_us_per_cw={:.3},scratch_us_per_cw={:.3},sink={sink}",
             alloc.as_secs_f64() * 1e6 / codewords as f64,
             reuse.as_secs_f64() * 1e6 / codewords as f64
+        );
+    }
+}
+
+fn nr_lbrm() {
+    use wave_fec::{BaseGraph, TbSegmenter};
+
+    let cases: [(BaseGraph, usize, Vec<usize>, usize); 3] = [
+        (BaseGraph::Bg1, 500, vec![2000], 1632 - 48),
+        (BaseGraph::Bg1, 9000, vec![8000, 8000], 8000),
+        (BaseGraph::Bg2, 8000, vec![9000, 9000, 9000], 12000),
+    ];
+    for (bg, b, e, ncb) in cases {
+        let seg = TbSegmenter::new(bg, b);
+        let tb: Vec<u8> = (0..b).map(|i| u8::from((i * 7 + 3) % 11 < 5)).collect();
+        let rounds = 50usize;
+        let start = Instant::now();
+        for _ in 0..rounds {
+            let _ = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        }
+        let encode = start.elapsed().as_secs_f64() / rounds as f64;
+
+        let cws = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let llrs: Vec<Vec<f32>> = cws
+            .iter()
+            .map(|cw| {
+                cw.iter()
+                    .map(|&bit| if bit == 0 { 4.0 } else { -4.0 })
+                    .collect()
+            })
+            .collect();
+        let start = Instant::now();
+        let mut ok = true;
+        for _ in 0..rounds {
+            ok &= seg
+                .decode_rate_matched(&llrs, &e, 0, 2, ncb, 20)
+                .as_deref()
+                == Some(tb.as_slice());
+        }
+        let decode = start.elapsed().as_secs_f64() / rounds as f64;
+        println!(
+            "nr_lbrm,bg={bg:?},tb={b},c={},z={},ncb={ncb},e0={},encode_us={:.1},decode_us={:.1},encode_mbps={:.1},decode_mbps={:.1},ok={}",
+            seg.c(),
+            seg.z(),
+            e[0],
+            encode * 1e6,
+            decode * 1e6,
+            b as f64 / encode / 1e6,
+            b as f64 / decode / 1e6,
+            u8::from(ok)
         );
     }
 }
