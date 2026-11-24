@@ -11,3 +11,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wave-fec.workspace = true
+wave-simd.workspace = true

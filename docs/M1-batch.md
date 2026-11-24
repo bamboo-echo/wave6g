@@ -73,12 +73,19 @@
 
 | 函数 | 说明 |
 |---|---|
-| `wave_batch_new(batch)` | 创建不透明句柄，失败返回空指针 |
+| `wave_batch_new(batch)` | 创建不透明句柄；批 16 且 CPU 支持 AVX2 时选 AVX2，否则标量 |
 | `wave_batch_free(handle)` | 释放；空指针安全 |
 | `wave_batch_size(handle)` | 批大小；空指针返回 0 |
+| `wave_batch_backend(handle)` | 实际后端：0 标量 / 1 AVX2 |
 | `wave_batch_decode_i8(handle, llr, out, iters, converged)` | 扁平 LLR 解码，热路径零分配；返回 0 / -1 / -2 |
 
-协议版本升到 2。实测（Rust 测试）：4 路干净码字全部收敛，信息位逐位还原。C ABI 目前走标量后端，AVX2 还没穿过 C 边界；FPGA 比特流仍未做。
+协议版本升到 3。实测（Rust 测试）：
+
+- 4 路批走标量，全部收敛、信息位还原；
+- 16 路批在本机走 AVX2（`wave_batch_backend == 1`），全部收敛、信息位还原；
+- `wave_backend` 报本进程 AVX2 是否可用；单路解码仍走标量。
+
+DLL 导出已用 `objdump -p` 核对，包含 `wave_batch_backend`。FPGA 比特流仍未做；C 侧目前只有 CPU 内核。
 
 ## 复算
 

@@ -8,10 +8,10 @@
 extern "C" {
 #endif
 
-/* 版本 2：新增批量解码句柄。 */
+/* 版本 3：批句柄按运行时能力选标量/AVX2。 */
 uint32_t wave_version(void);
 
-/* 后端：当前 C ABI 为 0 = 标量（AVX2 内核只在 Rust 侧，未穿过 C 边界）。 */
+/* 本进程可用后端：0 = 标量，1 = AVX2 可用（仅 16 路批句柄）。单路始终标量。 */
 uint32_t wave_backend(void);
 
 size_t wave_ldpc_k(void);
@@ -28,6 +28,9 @@ typedef struct WaveBatch WaveBatch;
 WaveBatch *wave_batch_new(uint32_t batch);
 void wave_batch_free(WaveBatch *handle);
 uint32_t wave_batch_size(const WaveBatch *handle);
+
+/* 句柄实际后端：0 = 标量，1 = AVX2；空指针返回 0。 */
+uint32_t wave_batch_backend(const WaveBatch *handle);
 
 /*
  * llr 长度 batch * N，按 b * N + v 排；

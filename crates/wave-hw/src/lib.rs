@@ -16,11 +16,14 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use wave_fec::{BatchScratch, K, N, decode_f32, decode_i8, encode};
+use wave_simd::{Avx2Scratch, BATCH as AVX2_BATCH};
 
 /// 协议版本。
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// 后端标识：0 = 标量。
 pub const BACKEND_SCALAR: u32 = 0;
+/// 后端标识：1 = AVX2（仅 16 路批句柄）。
+pub const BACKEND_AVX2: u32 = 1;
 
 /// 版本号，给宿主做兼容检查。
 #[unsafe(no_mangle)]
@@ -28,10 +31,12 @@ pub const extern "C" fn wave_version() -> u32 {
     VERSION
 }
 
-/// 当前编译进来的后端。
+/// 本进程可用的最快后端：AVX2 可用返回 1，否则 0。
+///
+/// 单路解码始终走标量；批句柄在批大小为 16 且本函数返回 1 时用 AVX2。
 #[unsafe(no_mangle)]
 pub extern "C" fn wave_backend() -> u32 {
-    BACKEND_SCALAR
+    wave_simd::backend()
 }
 
 /// 信息位长度。
@@ -117,11 +122,26 @@ pub unsafe extern "C" fn wave_ldpc_decode_i8(llr: *const i8, out: *mut u8, iters
     .unwrap_or(-1)
 }
 
-/// 不透明批解码句柄：内部是一份可复用的 [`BatchScratch`]。
+/// 不透明批解码句柄：按批大小与运行时能力选标量或 AVX2 内核。
 ///
 /// 句柄创建时分配一次；`wave_batch_decode_i8` 热路径不再分配。
 pub struct WaveBatch {
-    inner: BatchScratch,
+    batch: usize,
+    kernel: BatchKernel,
+}
+
+enum BatchKernel {
+    Scalar(BatchScratch),
+    Avx2(Avx2Scratch),
+}
+
+impl BatchKernel {
+    fn backend(&self) -> u32 {
+        match self {
+            Self::Scalar(_) => BACKEND_SCALAR,
+            Self::Avx2(_) => BACKEND_AVX2,
+        }
+    }
 }
 
 /// 创建 `batch` 路批解码句柄；失败返回空指针。
@@ -134,8 +154,13 @@ pub extern "C" fn wave_batch_new(batch: u32) -> *mut WaveBatch {
     }
     catch_unwind(AssertUnwindSafe(|| {
         #[allow(clippy::cast_possible_truncation)]
-        let inner = BatchScratch::new(batch as usize);
-        Box::into_raw(Box::new(WaveBatch { inner }))
+        let batch = batch as usize;
+        let kernel = if batch == AVX2_BATCH && wave_simd::backend() == BACKEND_AVX2 {
+            BatchKernel::Avx2(Avx2Scratch::new())
+        } else {
+            BatchKernel::Scalar(BatchScratch::new(batch))
+        };
+        Box::into_raw(Box::new(WaveBatch { batch, kernel }))
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -166,8 +191,22 @@ pub unsafe extern "C" fn wave_batch_size(handle: *const WaveBatch) -> u32 {
     // SAFETY: 调用方保证指针有效。
     #[allow(clippy::cast_possible_truncation)]
     unsafe {
-        (*handle).inner.batch() as u32
+        (*handle).batch as u32
     }
+}
+
+/// 句柄实际使用的后端：0 = 标量，1 = AVX2；空指针返回 0。
+///
+/// # Safety
+///
+/// `handle` 必须有效或为空。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wave_batch_backend(handle: *const WaveBatch) -> u32 {
+    if handle.is_null() {
+        return BACKEND_SCALAR;
+    }
+    // SAFETY: 调用方保证指针有效。
+    unsafe { (*handle).kernel.backend() }
 }
 
 /// 批解码：`llr` 指向 `batch * N` 个 i8（按 `b * N + v` 排），
@@ -192,18 +231,35 @@ pub unsafe extern "C" fn wave_batch_decode_i8(
     }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: 调用方按契约保证句柄与缓冲区有效。
-        let batch = unsafe { (*handle).inner.batch() };
+        let (batch, kernel) = unsafe { ((*handle).batch, &mut (*handle).kernel) };
         let total = batch * N;
         // SAFETY: 同上，`llr` 至少 total 个 i8。
         let values = unsafe { std::slice::from_raw_parts(llr, total) };
-        let outcome = unsafe { (*handle).inner.decode_i8_flat(values, iters as usize) };
-        // SAFETY: `out` 至少 total 字节。
-        unsafe { std::ptr::copy_nonoverlapping(outcome.bits.as_ptr(), out, total) };
-        if !converged.is_null() {
-            for b in 0..batch {
-                // SAFETY: 调用方保证 converged 至少 batch 字节。
-                unsafe {
-                    *converged.add(b) = u8::from(outcome.converged[b]);
+        match kernel {
+            BatchKernel::Scalar(scratch) => {
+                let outcome = scratch.decode_i8_flat(values, iters as usize);
+                // SAFETY: `out` 至少 total 字节。
+                unsafe { std::ptr::copy_nonoverlapping(outcome.bits.as_ptr(), out, total) };
+                if !converged.is_null() {
+                    for b in 0..batch {
+                        // SAFETY: 调用方保证 converged 至少 batch 字节。
+                        unsafe {
+                            *converged.add(b) = u8::from(outcome.converged[b]);
+                        }
+                    }
+                }
+            }
+            BatchKernel::Avx2(scratch) => {
+                let outcome = scratch.decode_i8_flat(values, iters as usize);
+                // SAFETY: `out` 至少 total 字节。
+                unsafe { std::ptr::copy_nonoverlapping(outcome.bits.as_ptr(), out, total) };
+                if !converged.is_null() {
+                    for b in 0..batch {
+                        // SAFETY: 调用方保证 converged 至少 batch 字节。
+                        unsafe {
+                            *converged.add(b) = u8::from(outcome.converged[b]);
+                        }
+                    }
                 }
             }
         }
@@ -215,6 +271,50 @@ pub unsafe extern "C" fn wave_batch_decode_i8(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch16_uses_avx2_when_available() {
+        let batch = AVX2_BATCH;
+        let mut infos = Vec::with_capacity(batch);
+        let mut flat = vec![0i8; batch * N];
+        for b in 0..batch {
+            let info: Vec<u8> = (0..K).map(|i| u8::from((i * 3 + b) % 7 < 3)).collect();
+            let cw = encode(&info);
+            for v in 0..N {
+                flat[b * N + v] = if cw[v] == 0 { 16 } else { -16 };
+            }
+            infos.push(info);
+        }
+
+        // SAFETY: 参数长度按契约给足；句柄由 wave_batch_new 创建。
+        unsafe {
+            let handle = wave_batch_new(batch as u32);
+            assert!(!handle.is_null());
+            assert_eq!(wave_batch_size(handle), batch as u32);
+            let backend = wave_batch_backend(handle);
+            if wave_backend() == BACKEND_AVX2 {
+                assert_eq!(backend, BACKEND_AVX2);
+            } else {
+                assert_eq!(backend, BACKEND_SCALAR);
+            }
+
+            let mut out = vec![0u8; batch * N];
+            let mut converged = vec![0u8; batch];
+            let rc = wave_batch_decode_i8(
+                handle,
+                flat.as_ptr(),
+                out.as_mut_ptr(),
+                20,
+                converged.as_mut_ptr(),
+            );
+            assert_eq!(rc, 0);
+            for b in 0..batch {
+                assert_eq!(converged[b], 1);
+                assert_eq!(&out[b * N..b * N + K], &infos[b][..]);
+            }
+            wave_batch_free(handle);
+        }
+    }
 
     #[test]
     fn batch_ffi_roundtrip() {

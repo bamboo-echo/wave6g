@@ -10,7 +10,7 @@
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
 | `wave-fec` | QC-LDPC（Z=32、4×8 块、码率 1/2）编码 + 分层归一化 min-sum；f32 与 i8 两条路径，支持 8/16/32 路批解码 | 6 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
-| `wave-hw` | C ABI（定长单路 + 批句柄、无分配热路径、无异常穿越）+ i8 定点路径 | 3 测试 |
+| `wave-hw` | C ABI（单路 + 批句柄；批 16 自动选 AVX2，热路径无分配） | 4 测试 |
 | `wave-simd` | AVX2 16 路 i8 批解码内核，运行时检测，不可用则回退标量 | 3 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 

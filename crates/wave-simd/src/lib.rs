@@ -87,14 +87,42 @@ impl Avx2Scratch {
     pub fn decode_i8(&mut self, llrs: &[Vec<i8>], iters: usize) -> Avx2Outcome<'_> {
         assert!(avx2_available(), "当前 CPU 不支持 AVX2");
         assert_eq!(llrs.len(), BATCH, "AVX2 内核固定批 16");
+        let n = wave_fec::N;
+        for llr in llrs {
+            assert_eq!(llr.len(), n);
+        }
+        for (b, llr) in llrs.iter().enumerate() {
+            for v in 0..n {
+                self.post[v * BATCH + b] = i16::from(llr[v]);
+            }
+        }
         // SAFETY: 已确认 AVX2 可用，批大小与缓冲区按 16 分配。
-        unsafe { self.decode16(llrs, iters) }
+        unsafe { self.decode_loaded(iters) }
+    }
+
+    /// 扁平 LLR 入口：`llr` 按 `b * N + v` 存放，给 C ABI / 流式仿真用。
+    ///
+    /// # Panics
+    ///
+    /// 没有 AVX2、或 `llr.len()` 不是 `16 * N` 时 panic。
+    pub fn decode_i8_flat(&mut self, llr: &[i8], iters: usize) -> Avx2Outcome<'_> {
+        assert!(avx2_available(), "当前 CPU 不支持 AVX2");
+        let n = wave_fec::N;
+        assert_eq!(llr.len(), BATCH * n, "扁平 LLR 长度必须是 16 * N");
+        for b in 0..BATCH {
+            let src = &llr[b * n..(b + 1) * n];
+            for v in 0..n {
+                self.post[v * BATCH + b] = i16::from(src[v]);
+            }
+        }
+        // SAFETY: 同上。
+        unsafe { self.decode_loaded(iters) }
     }
 
     #[cfg(target_arch = "x86_64")]
     #[allow(unsafe_op_in_unsafe_fn)]
     #[target_feature(enable = "avx2")]
-    unsafe fn decode16(&mut self, llrs: &[Vec<i8>], iters: usize) -> Avx2Outcome<'_> {
+    unsafe fn decode_loaded(&mut self, iters: usize) -> Avx2Outcome<'_> {
         use std::arch::x86_64::{
             __m128i, __m256i, _mm_loadu_si128, _mm_packs_epi16, _mm_storeu_si128,
             _mm256_abs_epi16, _mm256_add_epi16, _mm256_and_si256, _mm256_blendv_epi8,
@@ -106,16 +134,7 @@ impl Avx2Scratch {
 
         let n = wave_fec::N;
         let rows = wave_fec::parity_rows();
-        for llr in llrs {
-            assert_eq!(llr.len(), n);
-        }
 
-        self.post.fill(0);
-        for (b, llr) in llrs.iter().enumerate() {
-            for v in 0..n {
-                self.post[v * BATCH + b] = i16::from(llr[v]);
-            }
-        }
         for row in &mut self.msgs {
             row.fill(0);
         }
@@ -234,7 +253,7 @@ impl Avx2Scratch {
     }
 
     #[cfg(not(target_arch = "x86_64"))]
-    unsafe fn decode16(&mut self, _llrs: &[Vec<i8>], _iters: usize) -> Avx2Outcome<'_> {
+    unsafe fn decode_loaded(&mut self, _iters: usize) -> Avx2Outcome<'_> {
         unreachable!("非 x86_64 不存在 AVX2 路径")
     }
 }
