@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/wave-core",
+    "crates/wave-fec",
+    "crates/wave-ftn",
+    "crates/wave-hw",
+    "crates/wave-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+wave-core = { path = "crates/wave-core" }
+wave-fec = { path = "crates/wave-fec" }
+wave-ftn = { path = "crates/wave-ftn" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

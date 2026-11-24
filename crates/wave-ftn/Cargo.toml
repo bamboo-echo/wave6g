@@ -1,0 +1,13 @@
+[package]
+name = "wave-ftn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "超奈奎斯特（FTN）切片：rRC 成型、ISI 计算、QPSK 判决与两级 ISI 消除"
+
+[dependencies]
+wave-core.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

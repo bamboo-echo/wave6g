@@ -1,0 +1,12 @@
+//! 信道编码切片：QC-LDPC（`Z=32`、`4×8` 块、码率 1/2）。
+//!
+//! 这不是 5G NR 的 BG1/BG2，而是同构的最小 QC-LDPC：编码器用块循环移位 +
+//! 累加器结构（`H = [H_u | H_p]`，`H_p` 下双对角），解码器用分层归一化
+//! min-sum。先证明"编码满足校验、解码能收敛、BER 随 SNR 单调"，再把基矩阵
+//! 换成 38.212 的表。
+
+#![forbid(unsafe_code)]
+
+pub mod qc;
+
+pub use qc::{K, N, decode_f32, decode_i8, encode, rate, syndrome_ok};

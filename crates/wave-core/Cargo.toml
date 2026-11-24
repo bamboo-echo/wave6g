@@ -1,0 +1,12 @@
+[package]
+name = "wave-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "6G 波形底层：复数、rRC 脉冲、AWGN、基 2 FFT"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"

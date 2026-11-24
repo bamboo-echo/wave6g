@@ -1,0 +1,178 @@
+//! `wave-bench`：把切片读数打成 CSV，方便逐行复算。
+//!
+//! 用法：
+//!
+//! ```text
+//! wave-bench ldpc
+//! wave-bench ftn
+//! wave-bench all
+//! ```
+
+use std::time::Instant;
+
+use wave_core::{Complex32, Rng, add_awgn};
+use wave_fec::{K, N, decode_f32, decode_i8, encode, rate, syndrome_ok};
+use wave_ftn::{AMP, FtnConfig, bit_errors, cancel_isi, correlate, modulate};
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
+    match mode.as_str() {
+        "ldpc" => ldpc(),
+        "ftn" => ftn(),
+        "all" => {
+            ldpc();
+            ftn();
+        }
+        other => {
+            eprintln!("未知模式 {other}，可选 ldpc / ftn / all");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn ldpc() {
+    let mut rng = Rng::new(0x5EED);
+    let mut info = vec![0u8; K];
+    for (i, bit) in info.iter_mut().enumerate() {
+        *bit = ((i * 7 + 3) % 5 < 2) as u8;
+    }
+    let codeword = encode(&info);
+    assert!(syndrome_ok(&codeword));
+
+    let encode_rounds = 20_000usize;
+    let start = Instant::now();
+    let mut sink = 0u64;
+    for _ in 0..encode_rounds {
+        let cw = encode(&info);
+        sink ^= u64::from(cw[0]);
+    }
+    let enc = start.elapsed();
+    println!(
+        "ldpc,encode,codewords={encode_rounds},us_per_cw={:.2},mbps={:.2},sink={sink}",
+        enc.as_secs_f64() * 1e6 / encode_rounds as f64,
+        (encode_rounds * N) as f64 / enc.as_secs_f64() / 1e6
+    );
+
+    let clean_llr: Vec<f32> = codeword
+        .iter()
+        .map(|&bit| if bit == 0 { 8.0 } else { -8.0 })
+        .collect();
+    let clean_i8: Vec<i8> = codeword
+        .iter()
+        .map(|&bit| if bit == 0 { 16 } else { -16 })
+        .collect();
+
+    let decode_rounds = 1_000usize;
+    let start = Instant::now();
+    let mut converged = 0usize;
+    for _ in 0..decode_rounds {
+        if decode_f32(&clean_llr, 20).converged {
+            converged += 1;
+        }
+    }
+    let dec = start.elapsed();
+    println!(
+        "ldpc,decode_f32,codewords={decode_rounds},us_per_cw={:.2},mbps={:.2},converged={converged}",
+        dec.as_secs_f64() * 1e6 / decode_rounds as f64,
+        (decode_rounds * N) as f64 / dec.as_secs_f64() / 1e6
+    );
+
+    let start = Instant::now();
+    let mut converged = 0usize;
+    for _ in 0..decode_rounds {
+        if decode_i8(&clean_i8, 20).converged {
+            converged += 1;
+        }
+    }
+    let dec = start.elapsed();
+    println!(
+        "ldpc,decode_i8,codewords={decode_rounds},us_per_cw={:.2},mbps={:.2},converged={converged}",
+        dec.as_secs_f64() * 1e6 / decode_rounds as f64,
+        (decode_rounds * N) as f64 / dec.as_secs_f64() / 1e6
+    );
+
+    println!("ldpc,snr_ebn0_db,ber,fer,codewords");
+    for db in [2.0f32, 3.0, 4.0, 5.0] {
+        let ebno = 10f32.powf(db / 10.0);
+        let sigma = (1.0 / (2.0 * rate() * ebno)).sqrt();
+        let rounds = 40usize;
+        let mut bit_err = 0usize;
+        let mut block_err = 0usize;
+        for _ in 0..rounds {
+            let mut info = vec![0u8; K];
+            for bit in &mut info {
+                *bit = (rng.next_u64() & 1) as u8;
+            }
+            let codeword = encode(&info);
+            let llr: Vec<f32> = codeword
+                .iter()
+                .map(|&bit| {
+                    let symbol = if bit == 0 { 1.0 } else { -1.0 };
+                    let mut sample = Complex32::new(symbol, 0.0);
+                    add_awgn(std::slice::from_mut(&mut sample), sigma, &mut rng);
+                    2.0 * sample.re / (sigma * sigma)
+                })
+                .collect();
+            let result = decode_f32(&llr, 30);
+            let mut errors = 0usize;
+            for i in 0..K {
+                if result.bits[i] != info[i] {
+                    errors += 1;
+                }
+            }
+            bit_err += errors;
+            if errors > 0 {
+                block_err += 1;
+            }
+        }
+        println!(
+            "ldpc,{db:.1},{:.5},{:.4},{rounds}",
+            bit_err as f64 / (rounds * K) as f64,
+            block_err as f64 / rounds as f64
+        );
+    }
+}
+
+fn ftn() {
+    println!("ftn,tau,ebn0_db,ber,se_bits_per_t,isi_tap1,samples");
+    let mut rng = Rng::new(0xF7);
+    for tau in [1.0f32, 0.8, 0.7] {
+        let cfg = FtnConfig {
+            tau,
+            ..FtnConfig::default()
+        };
+        let taps = wave_ftn::autocorrelation(&cfg, 3);
+        let isi = taps[1].abs() / taps[0];
+        for db in [4.0f32, 6.0, 8.0, 10.0] {
+            let ebno = 10f32.powf(db / 10.0);
+            // QPSK: Es = 1, 2 bit/symbol; Eb/N0 = Es/(2σ²) / 2 = 1/(4σ²)
+            let sigma = (4.0 / ebno).sqrt();
+            let trials = 10usize;
+            let count = 512usize;
+            let mut errors = 0usize;
+            let mut total = 0usize;
+            for _ in 0..trials {
+                let tx: Vec<Complex32> = (0..count)
+                    .map(|_| {
+                        Complex32::new(
+                            if rng.next_u64() & 1 == 0 { AMP } else { -AMP },
+                            if rng.next_u64() & 1 == 0 { AMP } else { -AMP },
+                        )
+                    })
+                    .collect();
+                let mut waveform = modulate(&tx, &cfg);
+                add_awgn(&mut waveform, sigma, &mut rng);
+                let correlated = correlate(&waveform, &cfg, 10);
+                let rx = cancel_isi(&correlated.symbols, &correlated.taps);
+                let n = tx.len().min(rx.len());
+                errors += bit_errors(&tx[..n], &rx[..n]);
+                total += n * 2;
+            }
+            println!(
+                "ftn,{tau:.1},{db:.1},{:.5},{:.3},{isi:.4},{total}",
+                errors as f64 / total as f64,
+                (2.0 / tau) as f64
+            );
+        }
+    }
+}

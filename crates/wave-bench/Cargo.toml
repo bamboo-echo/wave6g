@@ -1,0 +1,16 @@
+[package]
+name = "wave-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "可复算读数：LDPC 吞吐 / BER，FTN 的 SE 与 BER 代价"
+
+[[bin]]
+name = "wave-bench"
+path = "src/main.rs"
+
+[dependencies]
+wave-core.workspace = true
+wave-fec.workspace = true
+wave-ftn.workspace = true
