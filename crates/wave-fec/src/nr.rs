@@ -374,6 +374,44 @@ impl NrCode {
             converged,
         }
     }
+
+    /// 38.212 5.4.2 速率匹配（无 limited buffer，`Ncb = N - 2Z`）。
+    ///
+    /// 输入是完整码字（含前 `2Z` 系统位）；先打孔，再按 `rv` 起点在循环缓冲
+    /// 取 `out_len` 位，最后按 `Qm` 做 bit interleaving。
+    ///
+    /// # Panics
+    ///
+    /// `cw.len() != N`、`rv > 3`、`Qm` 不在 {1,2,4,6,8} 或
+    /// `out_len % Qm != 0` 时 panic。
+    #[must_use]
+    pub fn rate_match(&self, cw: &[u8], out_len: usize, rv: usize, qm: usize) -> Vec<u8> {
+        assert_eq!(cw.len(), self.n);
+        assert!(rv <= 3, "rv 只有 0..3");
+        assert!(matches!(qm, 1 | 2 | 4 | 6 | 8), "Qm 不支持 {qm}");
+        assert_eq!(out_len % qm, 0, "E 必须是 Qm 的整数倍");
+
+        let z = self.z;
+        let d = &cw[2 * z..];
+        let ncb = d.len();
+        let k0 = match self.bg {
+            BaseGraph::Bg1 => [0, 17, 33, 56][rv] * z,
+            BaseGraph::Bg2 => [0, 13, 25, 43][rv] * z,
+        };
+        let mut selected = vec![0u8; out_len];
+        for (t, b) in selected.iter_mut().enumerate() {
+            *b = d[(t + k0) % ncb];
+        }
+
+        let cols = out_len / qm;
+        let mut out = vec![0u8; out_len];
+        for i in 0..qm {
+            for j in 0..cols {
+                out[i + qm * j] = selected[i * cols + j];
+            }
+        }
+        out
+    }
 }
 
 /// 在 lifting 表里找 `z`，返回 `(i_ls, 表内下标)`。
@@ -499,6 +537,117 @@ mod tests {
             assert!(out.converged, "{bg:?} z={z} 干净码字未收敛");
             assert_eq!(&out.bits[..code.k()], &info_bits[..], "{bg:?} z={z} 信息位错");
         }
+    }
+
+    #[test]
+    fn reference_vectors_bit_exact() {
+        // 由 tools/gen_ref_vectors.py 用 py3gpp 生成；py3gpp 内部 Sionna 与
+        // Thangaraj 两条实现必须先互相一致，才写出向量。
+        let vectors = [
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data/nr/vectors/bg1_z384.txt"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data/nr/vectors/bg1_z208.txt"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data/nr/vectors/bg2_z384.txt"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data/nr/vectors/bg2_z120.txt"
+            )),
+        ];
+        for text in vectors {
+            let mut bg = None;
+            let mut z = 0usize;
+            let mut info = Vec::new();
+            let mut cw = Vec::new();
+            for line in text.lines() {
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                match key {
+                    "bg" => bg = Some(if value == "1" { BaseGraph::Bg1 } else { BaseGraph::Bg2 }),
+                    "z" => z = value.parse().unwrap(),
+                    "info" => info = value.bytes().map(|b| u8::from(b == b'1')).collect(),
+                    "cw" => cw = value.bytes().map(|b| u8::from(b == b'1')).collect(),
+                    _ => {}
+                }
+            }
+            let bg = bg.expect("向量缺 bg");
+            let code = NrCode::new(bg, z);
+            assert_eq!(info.len(), code.k(), "向量 K 不匹配");
+            assert_eq!(cw.len(), code.n(), "向量 N 不匹配");
+            let ours = code.encode(&info);
+            let diffs: Vec<usize> = (0..cw.len()).filter(|&i| ours[i] != cw[i]).collect();
+            assert!(
+                diffs.is_empty(),
+                "{bg:?} z={z}: {} 位不一致，前几个 {:?}（期望 {:?}，实际 {:?}）",
+                diffs.len(),
+                &diffs[..diffs.len().min(8)],
+                diffs.iter().take(8).map(|&i| cw[i]).collect::<Vec<_>>(),
+                diffs.iter().take(8).map(|&i| ours[i]).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn reference_rate_match_bit_exact() {
+        // 由 tools/gen_ref_vectors.py 用 py3gpp.nrRateMatchLDPC 生成。
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/nr/vectors/rate_match.txt"
+        ));
+        let mut lines = text.lines();
+        let mut cases = 0usize;
+        while let Some(header) = lines.next() {
+            let Some(rest) = header.strip_prefix("case ") else {
+                continue;
+            };
+            let mut bg = None;
+            let mut z = 0usize;
+            let mut rv = 0usize;
+            let mut qm = 0usize;
+            let mut e_len = 0usize;
+            for kv in rest.split(' ') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                let v: usize = v.parse().unwrap();
+                match k {
+                    "bg" => bg = Some(if v == 1 { BaseGraph::Bg1 } else { BaseGraph::Bg2 }),
+                    "z" => z = v,
+                    "rv" => rv = v,
+                    "qm" => qm = v,
+                    "E" => e_len = v,
+                    _ => {}
+                }
+            }
+            let e_line = lines.next().expect("缺 e 行");
+            let expected: Vec<u8> = e_line
+                .strip_prefix("e=")
+                .expect("e 行格式")
+                .bytes()
+                .map(|b| u8::from(b == b'1'))
+                .collect();
+            let code = NrCode::new(bg.expect("缺 bg"), z);
+            let cw = code.encode(&info(code.k()));
+            let ours = code.rate_match(&cw, e_len, rv, qm);
+            let diffs: Vec<usize> = (0..e_len).filter(|&i| ours[i] != expected[i]).collect();
+            assert!(
+                diffs.is_empty(),
+                "rate_match bg={bg:?} z={z} rv={rv} qm={qm} E={e_len}: \
+                 {} 位不一致，前几个 {:?}",
+                diffs.len(),
+                &diffs[..diffs.len().min(8)]
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 8, "速率匹配向量条数不对");
     }
 
     #[test]

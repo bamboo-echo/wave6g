@@ -39,7 +39,24 @@
 - `special_cores_syndrome`：BG1 z=208、BG2 z=56/120 专项。
 - `encode_decode_clean_all_special_cores`：BG1 z=384/208、BG2 z=384/56/120，
   干净 LLR 解码全部收敛、信息位还原。
+- `reference_vectors_bit_exact`：与独立实现 **py3gpp 0.6.0** 逐位对拍，
+  BG1 z=384/208、BG2 z=384/120 四组，**0 位差异**。py3gpp 内部 Sionna 与
+  Thangaraj 两条编码路径先互相校验一致，向量才落盘；生成脚本
+  `tools/gen_ref_vectors.py`，向量在 `data/nr/vectors/`。
+- `reference_rate_match_bit_exact`：8 组速率匹配向量（BG1/BG2、rv=0..3、
+  QPSK/16QAM/64QAM）与 py3gpp 逐位一致。
 - `select_lifting_picks_minimum`：按 `Kb·Z >= k` 选最小 Z。
+
+## 速率匹配（38.212 5.4.2）
+
+`NrCode::rate_match(cw_full, E, rv, Qm)`：
+
+1. 打孔前 `2Z` 系统位，得到长度 `N-2Z` 的循环缓冲。
+2. 按 `rv` 起点 `k0` 循环取 `E` 位；`k0` 为
+   BG1 `{0,17,33,56}Z`、BG2 `{0,13,25,43}Z`。
+3. 按 `Qm` 做 bit interleaving（38.212 5.4.2.2）。
+
+当前假设无 limited buffer（`Ncb = N-2Z`），也没有 filler 位。
 
 ## 读数（release，本机）
 
@@ -54,10 +71,8 @@
 
 ## 未做 / 边界
 
-- **没有做速率匹配**：38.212 的 `N` 会截到 `Ncb`、前 2Z 系统位打孔、bit interleaving 都未实现；
-  当前是完整码字闭环。
+- **没有做速率匹配的 limited buffer / filler**：`Ncb` 固定为 `N-2Z`，
+  BG2 的 filler 位与码块分段未实现；`rate_match` 不接受 `-1` 占位。
 - **BG2 只做 Kb=10**：`Kb=6/8/9` 的分段与 filler bits 未做。
-- **没有与官方/第三方向量逐位对拍**：表来自 Sionna，编码满足 `H·c=0`，
-  但还没有拿到 38.212 的参考码字做逐位比对。
 - 解码器是标量，未做 NR 的 batch / AVX2；z=384 单码字 672 µs，离“高性能”还远。
 - 没有 Polar。

@@ -8,14 +8,14 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码）；自造码另含 f32/i8 与 8/16/32 路批解码 | 13 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 15 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 批句柄；批 16 自动选 AVX2，热路径无分配） | 4 测试 |
 | `wave-simd` | AVX2 16 路 i8 批解码内核，运行时检测，不可用则回退标量 | 3 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
-**没有做**：38.212 的速率匹配/打孔与官方向量逐位对拍、Polar、OFDM/OTFS、GPU 内核、
-真实 FPGA 比特流。见 `docs/M0.md`、`docs/M1-nr.md` 的"未做"。
+**没有做**：速率匹配的 limited buffer / filler、码块分段、Polar、OFDM/OTFS、
+GPU 内核、真实 FPGA 比特流。见 `docs/M0.md`、`docs/M1-nr.md` 的"未做"。
 
 ## 读数（同机，release）
 
@@ -38,14 +38,15 @@ AVX2 16 路 i8 内核：**复用 scratch 时 0.41 µs/码字、约 625 Mbps、�
 ### 38.212 BG1/BG2
 
 表来自 Sionna v2.0.1 转录的 38.212 表 5.3.2-1；BG1/BG2 各 8 个 lifting 集全部通过
-`H·c=0`（含 BG1 i_ls=6、BG2 i_ls=3/7 的特殊校验核）。
+`H·c=0`（含 BG1 i_ls=6、BG2 i_ls=3/7 的特殊校验核）。四组码字与 py3gpp 0.6.0
+（内部 Sionna / Thangaraj 两条独立实现）逐位对拍，**0 位差异**。
 
 | 基图 | Z | K | N | 编码 | 解码 f32（1 轮收敛） |
 |---|---:|---:|---:|---:|---:|
 | BG1 | 384 | 8448 | 26112 | 71.2 Mbps | 672.5 µs/cw，38.8 Mbps |
 | BG2 | 384 | 3840 | 19968 | 56.8 Mbps | 378.1 µs/cw，52.8 Mbps |
 
-还没做速率匹配/前 2Z 打孔，解码器也还是标量。详见 `docs/M1-nr.md`。
+还没做速率匹配的 limited buffer / filler，解码器也还是标量。详见 `docs/M1-nr.md`。
 
 | Eb/N0 | BER | FER（40 码字） |
 |---:|---:|---:|
