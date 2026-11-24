@@ -11,6 +11,7 @@
 use std::time::Instant;
 
 use wave_core::{Complex32, Rng, add_awgn};
+use wave_simd::decode_batch_i8_fast;
 use wave_fec::{
     K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate, syndrome_ok,
 };
@@ -109,6 +110,52 @@ fn ldpc() {
             "ldpc,decode_f32_batch{batch},codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},speedup={:.2},converged={total_converged}",
             dec.as_secs_f64() * 1e6 / codewords as f64,
             mbps / single_f32_mbps
+        );
+    }
+
+    {
+        let batch = 16usize;
+        let llrs: Vec<Vec<i8>> = (0..batch).map(|_| clean_i8.clone()).collect();
+        let rounds = (decode_rounds / batch).max(1);
+        let start = Instant::now();
+        let mut total_converged = 0usize;
+        for _ in 0..rounds {
+            let results = decode_batch_i8_fast(&llrs, 20);
+            total_converged += results.iter().filter(|r| r.converged).count();
+        }
+        let dec = start.elapsed();
+        let codewords = rounds * batch;
+        let mbps = (codewords * N) as f64 / dec.as_secs_f64() / 1e6;
+        println!(
+            "ldpc,decode_i8_avx2_batch16,codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},speedup={:.2},backend={},converged={total_converged}",
+            dec.as_secs_f64() * 1e6 / codewords as f64,
+            mbps / single_i8_mbps,
+            wave_simd::backend()
+        );
+    }
+
+    {
+        let batch = 16usize;
+        let garbage: Vec<Vec<i8>> = (0..batch)
+            .map(|b| {
+                (0..N)
+                    .map(|v| if (v * 7 + b * 3) % 5 == 0 { 7i8 } else { -7 })
+                    .collect()
+            })
+            .collect();
+        let rounds = 100usize;
+        let start = Instant::now();
+        let mut used = 0usize;
+        for _ in 0..rounds {
+            let results = decode_batch_i8_fast(&garbage, 20);
+            used = results[0].iterations;
+        }
+        let dec = start.elapsed();
+        let codewords = rounds * batch;
+        let mbps = (codewords * N) as f64 / dec.as_secs_f64() / 1e6;
+        println!(
+            "ldpc,decode_i8_avx2_batch16_forced20,codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},iters={used}",
+            dec.as_secs_f64() * 1e6 / codewords as f64
         );
     }
 

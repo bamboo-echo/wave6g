@@ -1,0 +1,13 @@
+[package]
+name = "wave-simd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AVX2 batch LDPC decoder kernel"
+
+[dependencies]
+wave-fec = { workspace = true }
+
+[lints.rust]
+unsafe_code = "allow"

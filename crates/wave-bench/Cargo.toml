@@ -14,3 +14,4 @@ path = "src/main.rs"
 wave-core.workspace = true
 wave-fec.workspace = true
 wave-ftn.workspace = true
+wave-simd.workspace = true

@@ -65,6 +65,12 @@ fn rows() -> &'static [Vec<usize>] {
     ROWS.get_or_init(build_rows)
 }
 
+/// 校验矩阵每行的变量索引（只读），供加速后端复用同一份结构。
+#[must_use]
+pub fn parity_rows() -> &'static [Vec<usize>] {
+    rows()
+}
+
 /// 码率（信息位 / 码长）。
 #[must_use]
 pub fn rate() -> f32 {

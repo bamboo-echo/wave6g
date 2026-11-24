@@ -32,9 +32,23 @@
 
 - **f32 batch16 反而更慢**（82 Mbps）：批再大，`post`/`msgs` 工作集与寄存器压力上升，收益被吃掉。批大小不是越大越好。
 - **i8 batch32 波动大**（69–110 Mbps）：本机内存/页面文件紧张，大工作集读数不稳，不作为推荐配置。
-- **`-C target-cpu=native` 没有帮助**：f32 batch8 掉到 57 Mbps，i8 batch16 108 Mbps；自动向量化在本机上不稳定，下一步要手写 AVX2 内核才谈得上确定收益。
-- 当前加速是**批处理 + 编译器自动向量化**，不是手写 SIMD；不宣称达到「高性能」目标。
-- 本机 16 GB 内存、页面文件在 E:，release 构建需 `CARGO_BUILD_JOBS=1` 且关 debuginfo，读数会受此影响。
+- **`-C target-cpu=native` 没有帮助**：f32 batch8 掉到 57 Mbps，i8 batch16 108 Mbps；自动向量化在本机上不稳定，所以另做了显式 AVX2 内核。
+
+## AVX2 内核（`wave-simd`）
+
+- 只处理批 16：后验 i16 用 256 位寄存器装 16 条码字，消息 i8 加宽到 i16。
+- min1/min2/idx1/负号统计全部用 `cmpgt`/`blendv`/`min` 掩码运算，没有逐边分支。
+- 运行时 `is_x86_feature_detected!("avx2")`；不可用或批不是 16 时退回标量批解码。
+- 三条测试：干净码字、带噪码字（±10±4）、不收敛垃圾 LLR（强制 20 轮），都与标量批解码**逐位一致**，迭代数也一致。
+
+读数（release，3 次）：
+
+| 场景 | µs/码字 | Mbps | 相对单路 |
+|---|---:|---:|---:|
+| 干净 1 轮收敛 | 0.64–0.69 | 372–399 | 6.5–8.1× |
+| 垃圾 LLR 强制 20 轮 | 2.85–3.22 | 79–90 | — |
+
+**延迟边界**：16 路批的墙钟是 `16 × 0.65 ≈ 10.4 µs`，单路解码是 4.5 µs。批处理提高的是吞吐、降低的是摊薄成本；只有一块要解时，等批反而更慢。低延迟场景应走单路或小批，并用早停砍迭代。
 
 ## 复算
 
@@ -44,4 +58,4 @@ $env:CARGO_TARGET_DIR='F:\cargo-target-wave6g'
 cargo run --release -p wave-bench -- ldpc
 ```
 
-原始读数：`docs/results-m1-batch-1.txt` … `-3.txt`。
+原始读数：`docs/results-m1-batch-1.txt` … `-3.txt`（标量批）、`docs/results-m1-avx2-1.txt` … `-3.txt`（AVX2）。

@@ -9,6 +9,7 @@ dependencies = [
  "wave-core",
  "wave-fec",
  "wave-ftn",
+ "wave-simd",
 ]
 
 [[package]]
@@ -31,6 +32,13 @@ dependencies = [
 
 [[package]]
 name = "wave-hw"
+version = "0.1.0"
+dependencies = [
+ "wave-fec",
+]
+
+[[package]]
+name = "wave-simd"
 version = "0.1.0"
 dependencies = [
  "wave-fec",

@@ -10,5 +10,6 @@
 pub mod qc;
 
 pub use qc::{
-    K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate, syndrome_ok,
+    K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, parity_rows, rate,
+    syndrome_ok,
 };
