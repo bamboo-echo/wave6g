@@ -61,6 +61,29 @@ def main() -> None:
             f.write("e=" + "".join(str(int(b)) for b in out) + "\n")
     print(f"rate_match.txt: {len(rm_cases)} cases")
 
+    polar_cases = [(100, 512), (64, 128), (256, 1024), (32, 64)]
+    with (OUT / "polar.txt").open("w", encoding="ascii", newline="\n") as f:
+        for k, n in polar_cases:
+            payload = info_bits(k)
+            cw = py3gpp.nrPolarEncode(payload, n, nmax=int(np.log2(n)))
+            assert cw.size == n
+            f.write(f"case k={k} n={n}\n")
+            f.write("payload=" + "".join(str(int(b)) for b in payload) + "\n")
+            f.write("cw=" + "".join(str(int(b)) for b in cw) + "\n")
+    print(f"polar.txt: {len(polar_cases)} cases")
+
+    polar_rm_cases = [(100, 512, 800), (100, 512, 1024), (64, 128, 256)]
+    with (OUT / "polar_rate_match.txt").open("w", encoding="ascii", newline="\n") as f:
+        for k, n, e_len in polar_rm_cases:
+            payload = info_bits(k)
+            cw = py3gpp.nrPolarEncode(payload, n, nmax=int(np.log2(n)))
+            out = py3gpp.nrRateMatchPolar(cw, k, e_len, False)
+            assert out.size == e_len
+            f.write(f"case k={k} n={n} E={e_len}\n")
+            f.write("payload=" + "".join(str(int(b)) for b in payload) + "\n")
+            f.write("e=" + "".join(str(int(b)) for b in out) + "\n")
+    print(f"polar_rate_match.txt: {len(polar_rm_cases)} cases")
+
 
 if __name__ == "__main__":
     main()

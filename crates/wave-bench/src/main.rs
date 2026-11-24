@@ -24,6 +24,8 @@ fn main() {
         "ldpc" => ldpc(),
         "nr" => nr(),
         "nrber" => nrber(),
+        "polar" => polar(),
+        "polarber" => polarber(),
         "scratch" => scratch_ab(),
         "ftn" => ftn(),
         "all" => {
@@ -180,6 +182,87 @@ fn nrber() {
                 failed as f64 / rounds as f64,
                 iter_sum as f64 / rounds as f64,
                 rounds * code.n()
+            );
+        }
+    }
+}
+
+fn polar() {
+    use wave_fec::PolarCode;
+
+    for (k, n) in [(100usize, 512usize), (256, 1024)] {
+        let code = PolarCode::new(k, n);
+        let payload: Vec<u8> = (0..k).map(|i| u8::from((i * 3 + 1) % 5 < 2)).collect();
+        let cw = code.encode(&payload);
+        let rounds = 2000usize;
+        let start = Instant::now();
+        let mut sink = 0u64;
+        for _ in 0..rounds {
+            let out = code.encode(&payload);
+            sink ^= u64::from(out[0]);
+        }
+        let enc = start.elapsed();
+        println!(
+            "polar,encode,k={k},n={n},rate={:.3},cw_per_s={:.0},kbps={:.1},sink={sink}",
+            k as f64 / n as f64,
+            rounds as f64 / enc.as_secs_f64(),
+            (rounds * k) as f64 / enc.as_secs_f64() / 1e3
+        );
+
+        let llr: Vec<f32> = cw
+            .iter()
+            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+            .collect();
+        let drounds = 200usize;
+        let start = Instant::now();
+        let mut ok = 0usize;
+        for _ in 0..drounds {
+            if code.decode_sc(&llr) == payload {
+                ok += 1;
+            }
+        }
+        let dec = start.elapsed();
+        println!(
+            "polar,decode_sc,k={k},n={n},cw_per_s={:.0},us_per_cw={:.2},nbps={:.1},ok={ok}",
+            drounds as f64 / dec.as_secs_f64(),
+            dec.as_secs_f64() * 1e6 / drounds as f64,
+            (drounds * n) as f64 / dec.as_secs_f64() / 1e6
+        );
+    }
+}
+
+fn polarber() {
+    use wave_core::Rng;
+    use wave_fec::PolarCode;
+
+    for (k, n) in [(100usize, 512usize), (256, 1024)] {
+        let code = PolarCode::new(k, n);
+        let zeros = vec![0u8; k];
+        let rounds = 200usize;
+        for ebn0_db in [0.0f64, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
+            let rate = k as f64 / n as f64;
+            let sigma = (1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0))).sqrt();
+            let mut rng = Rng::new(0x9012_3456);
+            let mut errors = 0usize;
+            let mut failed = 0usize;
+            for _ in 0..rounds {
+                let llr: Vec<f32> = (0..n)
+                    .map(|_| {
+                        let y = 1.0 + sigma * rng.gaussian();
+                        (2.0 * y / (sigma * sigma)) as f32
+                    })
+                    .collect();
+                let out = code.decode_sc(&llr);
+                let e: usize = out.iter().map(|&b| usize::from(b != 0)).sum();
+                errors += e;
+                if e != 0 {
+                    failed += 1;
+                }
+            }
+            println!(
+                "polarber,k={k},n={n},rate={rate:.3},ebn0_db={ebn0_db:.1},ber={:.3e},fer={:.3}",
+                errors as f64 / (rounds * k) as f64,
+                failed as f64 / rounds as f64
             );
         }
     }

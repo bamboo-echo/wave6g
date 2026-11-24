@@ -1,0 +1,22 @@
+warning: unused variable: `cw`
+   --> crates\wave-bench\src\main.rs:241:13
+    |
+241 |         let cw = code.encode(&zeros);
+    |             ^^ help: if this is intentional, prefix it with an underscore: `_cw`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+polarber,k=100,n=512,rate=0.195,ebn0_db=0.0,ber=1.842e-1,fer=0.580
+polarber,k=100,n=512,rate=0.195,ebn0_db=0.5,ber=1.188e-1,fer=0.390
+polarber,k=100,n=512,rate=0.195,ebn0_db=1.0,ber=5.690e-2,fer=0.200
+polarber,k=100,n=512,rate=0.195,ebn0_db=1.5,ber=1.880e-2,fer=0.060
+polarber,k=100,n=512,rate=0.195,ebn0_db=2.0,ber=7.950e-3,fer=0.025
+polarber,k=100,n=512,rate=0.195,ebn0_db=2.5,ber=0.000e0,fer=0.000
+polarber,k=100,n=512,rate=0.195,ebn0_db=3.0,ber=0.000e0,fer=0.000
+polarber,k=256,n=1024,rate=0.250,ebn0_db=0.0,ber=3.003e-1,fer=0.795
+polarber,k=256,n=1024,rate=0.250,ebn0_db=0.5,ber=1.723e-1,fer=0.515
+polarber,k=256,n=1024,rate=0.250,ebn0_db=1.0,ber=5.949e-2,fer=0.210
+polarber,k=256,n=1024,rate=0.250,ebn0_db=1.5,ber=1.391e-2,fer=0.055
+polarber,k=256,n=1024,rate=0.250,ebn0_db=2.0,ber=1.719e-3,fer=0.005
+polarber,k=256,n=1024,rate=0.250,ebn0_db=2.5,ber=0.000e0,fer=0.000
+polarber,k=256,n=1024,rate=0.250,ebn0_db=3.0,ber=0.000e0,fer=0.000

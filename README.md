@@ -8,14 +8,15 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 15 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配）；另含 38.212 Polar（可靠性选位、编码、SC、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 21 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 批句柄；批 16 自动选 AVX2，热路径无分配） | 4 测试 |
 | `wave-simd` | AVX2 16 路 i8 批解码内核，运行时检测，不可用则回退标量 | 3 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
-**没有做**：速率匹配的 limited buffer / filler、码块分段、Polar、OFDM/OTFS、
-GPU 内核、真实 FPGA 比特流。见 `docs/M0.md`、`docs/M1-nr.md` 的"未做"。
+**没有做**：LDPC 速率匹配的 limited buffer / filler、码块分段、Polar 的 SCL/CA-SCL
+与 CRC/PC 位、OFDM/OTFS、GPU 内核、真实 FPGA 比特流。见
+`docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md` 的"未做"。
 
 ## 读数（同机，release）
 
@@ -51,6 +52,13 @@ BER（Z=384、50 码字、固定种子）：BG1（rate 0.324）在 0.5→1.0 dB 
 粗粒度瀑布只用于证明解码器在真实 AWGN 下收敛，不报精细门限。
 
 还没做速率匹配的 limited buffer / filler，解码器也还是标量。详见 `docs/M1-nr.md`。
+
+### 38.212 Polar
+
+`(k,n)=(100,512)` 编码 80.2 Mbps、SC 解码 43.6 µs/码字；`(256,1024)` 编码
+105.4 Mbps、SC 85.9 µs。编码与 py3gpp 四组向量逐位一致，速率匹配的重复路径
+也逐位一致。SC 在 2.5 dB 才到 BER=0，明显晚于 LDPC——因为没有 SCL/CA-SCL，
+不是 Polar 的极限。详见 `docs/M1-polar.md`。
 
 | Eb/N0 | BER | FER（40 码字） |
 |---:|---:|---:|

@@ -1,0 +1,4 @@
+polar,encode,k=100,n=512,rate=0.195,cw_per_s=802246,kbps=80224.6,sink=0
+polar,decode_sc,k=100,n=512,cw_per_s=22922,us_per_cw=43.63,nbps=11.7,ok=200
+polar,encode,k=256,n=1024,rate=0.250,cw_per_s=411811,kbps=105423.5,sink=0
+polar,decode_sc,k=256,n=1024,cw_per_s=11639,us_per_cw=85.92,nbps=11.9,ok=200
