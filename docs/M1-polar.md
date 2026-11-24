@@ -62,9 +62,10 @@ SCL 当前不做早停、不做 fast-SCL，叶子分裂时整条路径深拷贝�
 - `clean_repetition_roundtrip`：编码→重复速率匹配→LLR 恢复→SC，payload 还原。
 - `sc_decodes_clean_codewords`：四组 `(k,n)` 干净码字 SC 全对。
 - `info_positions_are_reliable`：信息位排名全部高于冻结位。
-- `crc24a_matches_py3gpp_vector` / `detects_single_bit_error`：CRC24A 对拍与误检。
+- `crc24a_matches_py3gpp_vector` / `crc11_matches_py3gpp_vector` / `detects_single_bit_error`：
+  CRC 对拍与误检。
 - `scl_list_one_matches_sc`：L=1 与 SC 在干净/带噪输入上逐位一致。
-- `ca_scl_clean_roundtrip`：CRC 编码 → SCL → CRC 选路，payload 还原。
+- `ca_scl_clean_roundtrip` / `ca_scl_crc11_clean_roundtrip`：CRC 编码 → SCL → CRC 选路，payload 还原。
 
 ## 读数（release，本机）
 
@@ -93,26 +94,31 @@ SCL 当前不做早停、不做 fast-SCL，叶子分裂时整条路径深拷贝�
 SC 的瀑布明显晚于同码率 LDPC；这不是 Polar 的极限，是 **SC 不是 SCL/CA-SCL**。
 原始读数 `docs/results-m1-polar-ber.txt`。
 
-## SCL / CA-SCL 读数（100 码字，k=100，n=512，L=8）
+## SCL / CA-SCL 读数（500 码字，k=100，n=512，L=8）
 
-| Eb/N0 | SC (k=100) BER | SCL L=8 FER | CA-SCL (k=124) FER | SC+CRC24 同码 FER |
-|---:|---:|---:|---:|---:|
-| 1.5 dB | 3.47e-2 | 0.020 | 0.020 | 0.360 |
-| 2.0 dB | 1.23e-2 | 0.020 | 0.030 | 0.280 |
-| 2.5 dB | 0 | 0 | 0 | 0.090 |
-| 3.0 dB | 0 | 0 | 0 | 0.030 |
+所有方案对同一码字共用同一串噪声样本，只按各自码长截断；否则 100 码字时各方案
+各自抽噪声，读数不可比。
 
-CA-SCL 的 BER 不能直接和 SC 比：CRC 拒绝时整块 `k` 位都算错，BER 被 FER
-放大。看 FER：**同一 k=124 码上，CA-SCL 把 FER 从 36%/28%/9%/3% 压到
-2%/3%/0/0**，列表解码确实有用。但相对 k=100 的纯 SCL，24 位 CRC 的开销
-让 1.5/2.0 dB 的 FER 没有改善（2% vs 2%，3% vs 2%）——短块上 CRC 太贵，
-这是负结果，不粉饰。原始读数 `docs/results-m1-polar-list.txt`。
+| Eb/N0 | SC BER | SCL L=8 FER | CA-SCL24 FER | CA-SCL11 FER | SC+CRC24 同码 FER |
+|---:|---:|---:|---:|---:|---:|
+| 1.5 dB | 2.21e-2 | 0.024 | 0.052 | 0.008 | 0.422 |
+| 2.0 dB | 1.14e-2 | 0.004 | 0.012 | 0 | 0.236 |
+| 2.5 dB | 1.48e-3 | 0.004 | 0.002 | 0 | 0.090 |
+| 3.0 dB | 1.64e-3 | 0 | 0 | 0 | 0.024 |
+
+SCL 的 BER 在同码上是 4.12e-3/9.6e-4/2.0e-4/0；CA-SCL 的 BER 被 CRC 拒绝整块
+`k` 位算错放大，只看 FER。**k=124 码上 CA-SCL24 把 SC 的 FER 从 42%/24%/9%/2.4%
+压到 5.2%/1.2%/0.2%/0**。更关键的是 11 位 CRC：`k=111` 上 1.5 dB FER 0.8%，
+低于纯 SCL 的 2.4%，2.0 dB 起为 0。上一轮 100 码字读数里 CA-SCL24 相对 SCL
+“没有净增益”，那是小样本 + 各抽噪声 + 24 位开销共同造成的；500 码字配对噪声下，
+**短 CRC（11 位）有净增益，24 位在 k=124 上仍然亏**。原始读数
+`docs/results-m1-polar-list.txt`。
 
 ## 未做 / 边界
 
-- **只有 CRC24A**：没有 CRC11/CRC6，也没有 PC 位；CA-SCL 只按 CRC24A 选路。
-- **没有早停 / fast-SCL**：列表固定 L，叶子分裂整条路径深拷贝，1.07 ms/码字
-  （k=100,n=512,L=8），比 SC 慢约 60 倍。
+- **CRC 只做 24A 和 11**：没有 CRC6/CRC16，也没有 PC 位；CA-SCL 可选 CRC24A 或 CRC11。
+- **没有早停 / fast-SCL**：列表固定 L，叶子分裂整条路径深拷贝，1.09–1.13 ms/码字
+  （k=100,n=512,L=8），比 SC 慢约 65 倍。
 - **没有输入交织 `iil`**：38.212 5.3.1.1 的 `Π` 交织只在 K<=164 时用，未实现。
 - **没有码字级三角交织**：5.4.1.3 仅上行，未实现。
 - 打孔/缩短只按规范公式实现并用内部边界测试，**没有第三方逐位向量**

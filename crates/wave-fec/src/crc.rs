@@ -7,18 +7,31 @@
 const POLY: u32 = 0x864C_FB;
 const MASK: u32 = 0x00FF_FFFF;
 
-/// 计算 24 位 CRC 余数。
-#[must_use]
-pub fn crc24a(bits: &[u8]) -> u32 {
-    let mut crc = 0u32;
+/// 38.212 的 CRC11：`D^11 + D^10 + D^9 + D^5 + 1`。去掉最高次后低 11 位是 `0x621`。
+const POLY11: u32 = 0x621;
+const MASK11: u32 = 0x7FF;
+
+fn crc_bits(bits: &[u8], mut crc: u32, poly: u32, width: u32, mask: u32) -> u32 {
     for &bit in bits {
-        let msb = (crc >> 23) & 1;
-        crc = (crc << 1) & MASK;
+        let msb = (crc >> (width - 1)) & 1;
+        crc = (crc << 1) & mask;
         if msb != u32::from(bit & 1) {
-            crc ^= POLY;
+            crc ^= poly;
         }
     }
     crc
+}
+
+/// 计算 24 位 CRC 余数。
+#[must_use]
+pub fn crc24a(bits: &[u8]) -> u32 {
+    crc_bits(bits, 0, POLY, 24, MASK)
+}
+
+/// 计算 11 位 CRC 余数。
+#[must_use]
+pub fn crc11(bits: &[u8]) -> u32 {
+    crc_bits(bits, 0, POLY11, 11, MASK11)
 }
 
 /// 追加 24 位 CRC，返回 `bits.len() + 24` 的帧。
@@ -39,6 +52,24 @@ pub fn check_crc24a(bits: &[u8]) -> bool {
     bits.len() >= 24 && crc24a(bits) == 0
 }
 
+/// 追加 11 位 CRC。
+#[must_use]
+pub fn append_crc11(bits: &[u8]) -> Vec<u8> {
+    let crc = crc11(bits);
+    let mut out = Vec::with_capacity(bits.len() + 11);
+    out.extend_from_slice(bits);
+    for i in 0..11 {
+        out.push(((crc >> (10 - i)) & 1) as u8);
+    }
+    out
+}
+
+/// 校验带 CRC11 的帧；长度至少 11。
+#[must_use]
+pub fn check_crc11(bits: &[u8]) -> bool {
+    bits.len() >= 11 && crc11(bits) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +84,16 @@ mod tests {
         ];
         assert_eq!(append_crc24a(&info), expected);
         assert!(check_crc24a(&expected));
+    }
+
+    #[test]
+    fn crc11_matches_py3gpp_vector() {
+        let info = [1u8, 0, 1, 1, 0, 0, 1, 0, 1];
+        let expected = [
+            1u8, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0,
+        ];
+        assert_eq!(append_crc11(&info), expected);
+        assert!(check_crc11(&expected));
     }
 
     #[test]

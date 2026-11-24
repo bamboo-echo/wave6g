@@ -3,7 +3,7 @@
 //! 当前只做 `n <= 1024` 的母码，不含 5.4.1 的速率匹配与 5.4.1.1 的子块交织；
 //! 编码输出是完整 `n` 比特码字。
 
-use crate::crc::{append_crc24a, check_crc24a};
+use crate::crc::{append_crc11, append_crc24a, check_crc11, check_crc24a};
 use crate::polar_tables::POLAR_SEQ;
 
 /// 一个 `(n, k)` Polar 码。
@@ -324,6 +324,36 @@ impl PolarCode {
         None
     }
 
+    /// 编码 `k-11` 个信息位：先追加 CRC11，再做 Polar 编码。
+    ///
+    /// # Panics
+    ///
+    /// `payload.len() != k - 11` 或 `k < 11` 时 panic。
+    #[must_use]
+    pub fn encode_crc11(&self, payload: &[u8]) -> Vec<u8> {
+        assert!(self.k >= 11, "k={} 不足 11 位 CRC", self.k);
+        assert_eq!(payload.len(), self.k - 11, "payload 长度必须是 k-11");
+        self.encode(&append_crc11(payload))
+    }
+
+    /// CA-SCL，CRC11 版本。
+    ///
+    /// # Panics
+    ///
+    /// `k < 11`、`llr.len() != n` 或 `list_size == 0` 时 panic。
+    #[must_use]
+    pub fn decode_scl_crc11(&self, llr: &[f32], list_size: usize) -> Option<Vec<u8>> {
+        assert!(self.k >= 11, "k={} 不足 11 位 CRC", self.k);
+        let paths = self.scl_paths(llr, list_size);
+        for path in paths {
+            let framed: Vec<u8> = self.info.iter().map(|&i| path.u[i]).collect();
+            if check_crc11(&framed) {
+                return Some(framed[..self.k - 11].to_vec());
+            }
+        }
+        None
+    }
+
     fn sc_node(&self, offset: usize, size: usize, llr: &[f32], u: &mut [u8], beta: &mut [u8]) {
         if size == 1 {
             let bit = if self.frozen[offset] {
@@ -559,6 +589,21 @@ mod tests {
         let out = code
             .decode_scl_crc24(&llr, 8)
             .expect("干净码字 CRC 应通过");
+        assert_eq!(out, info);
+    }
+
+    #[test]
+    fn ca_scl_crc11_clean_roundtrip() {
+        let code = PolarCode::new(111, 512);
+        let info = payload(100);
+        let cw = code.encode_crc11(&info);
+        let llr: Vec<f32> = cw
+            .iter()
+            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+            .collect();
+        let out = code
+            .decode_scl_crc11(&llr, 8)
+            .expect("干净码字 CRC11 应通过");
         assert_eq!(out, info);
     }
 

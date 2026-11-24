@@ -260,6 +260,7 @@ fn polar_list() {
     let (k, n, list) = (100usize, 512usize, 8usize);
     let code = PolarCode::new(k, n);
     let crc_code = PolarCode::new(k + 24, n);
+    let crc11_code = PolarCode::new(k + 11, n);
     let mut rng = Rng::new(0x51c1_2345);
 
     for ebn0_db in [1.5f64, 2.0, 2.5, 3.0] {
@@ -267,7 +268,7 @@ fn polar_list() {
         let rate = k as f64 / n as f64;
         let sigma = (1.0 / (2.0 * rate * ebn0)).sqrt() as f32;
         let sigma2 = sigma * sigma;
-        let codewords = 100usize;
+        let codewords = 500usize;
         let mut sc_err = 0usize;
         let mut scl_err = 0usize;
         let mut scl_fail = 0usize;
@@ -275,18 +276,24 @@ fn polar_list() {
         let mut ca_fail = 0usize;
         let mut ca_sc_err = 0usize;
         let mut ca_sc_fail = 0usize;
+        let mut ca11_err = 0usize;
+        let mut ca11_fail = 0usize;
         let mut scl_time = 0.0f64;
 
         for _ in 0..codewords {
             let info: Vec<u8> = (0..k)
                 .map(|_| u8::from(rng.next_u64() & 1 == 1))
                 .collect();
+            // 所有方案共用同一串噪声样本，长度按码字 n 截断，避免各方案各自抽噪声
+            // 导致小样本下读数不可比。
+            let noise: Vec<f32> = (0..n).map(|_| rng.gaussian_f32()).collect();
             let cw = code.encode(&info);
             let llr: Vec<f32> = cw
                 .iter()
-                .map(|&b| {
+                .enumerate()
+                .map(|(i, &b)| {
                     let x = if b == 0 { 1.0 } else { -1.0 };
-                    let y = x + sigma * rng.gaussian_f32();
+                    let y = x + sigma * noise[i];
                     2.0 * y / sigma2
                 })
                 .collect();
@@ -305,9 +312,10 @@ fn polar_list() {
             let ca_cw = crc_code.encode_crc24(&info);
             let ca_llr: Vec<f32> = ca_cw
                 .iter()
-                .map(|&b| {
+                .enumerate()
+                .map(|(i, &b)| {
                     let x = if b == 0 { 1.0 } else { -1.0 };
-                    let y = x + sigma * rng.gaussian_f32();
+                    let y = x + sigma * noise[i];
                     2.0 * y / sigma2
                 })
                 .collect();
@@ -330,9 +338,26 @@ fn polar_list() {
                 ca_sc_fail += 1;
                 ca_sc_err += k;
             }
+
+            let ca11_cw = crc11_code.encode_crc11(&info);
+            let ca11_llr: Vec<f32> = ca11_cw
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    let x = if b == 0 { 1.0 } else { -1.0 };
+                    let y = x + sigma * noise[i];
+                    2.0 * y / sigma2
+                })
+                .collect();
+            if let Some(out) = crc11_code.decode_scl_crc11(&ca11_llr, list) {
+                ca11_err += out.iter().zip(&info).filter(|(a, b)| a != b).count();
+            } else {
+                ca11_fail += 1;
+                ca11_err += k;
+            }
         }
         println!(
-            "polar_list,ebn0_db={ebn0_db:.1},k={k},n={n},list={list},sc_ber={:.3e},scl_ber={:.3e},scl_fer={:.3},ca_sc_ber={:.3e},ca_sc_fer={:.3},ca_scl_ber={:.3e},ca_scl_fer={:.3},us_per_cw_scl={:.0},codewords={codewords}",
+            "polar_list,ebn0_db={ebn0_db:.1},k={k},n={n},list={list},sc_ber={:.3e},scl_ber={:.3e},scl_fer={:.3},ca_sc_ber={:.3e},ca_sc_fer={:.3},ca_scl_ber={:.3e},ca_scl_fer={:.3},ca11_scl_ber={:.3e},ca11_scl_fer={:.3},us_per_cw_scl={:.0},codewords={codewords}",
             sc_err as f64 / (codewords * k) as f64,
             scl_err as f64 / (codewords * k) as f64,
             scl_fail as f64 / codewords as f64,
@@ -340,6 +365,8 @@ fn polar_list() {
             ca_sc_fail as f64 / codewords as f64,
             ca_err as f64 / (codewords * k) as f64,
             ca_fail as f64 / codewords as f64,
+            ca11_err as f64 / (codewords * k) as f64,
+            ca11_fail as f64 / codewords as f64,
             scl_time * 1e6 / codewords as f64
         );
     }

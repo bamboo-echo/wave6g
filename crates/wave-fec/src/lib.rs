@@ -16,7 +16,7 @@ mod polar_tables;
 
 pub use nr::{BaseGraph, LIFTING_SETS, NrCode, find_lifting, select_lifting};
 pub use polar::PolarCode;
-pub use crc::{append_crc24a, check_crc24a, crc24a};
+pub use crc::{append_crc11, append_crc24a, check_crc11, check_crc24a, crc11, crc24a};
 
 pub use qc::{
     BatchOutcome, BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8,
