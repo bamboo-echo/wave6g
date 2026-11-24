@@ -270,12 +270,16 @@ impl NrCode {
     #[must_use]
     pub fn syndrome_ok(&self, cw: &[u8]) -> bool {
         assert_eq!(cw.len(), self.n);
+        let mut acc = vec![0u8; self.z];
+        self.syndrome_ok_with(cw, &mut acc)
+    }
+
+    fn syndrome_ok_with(&self, cw: &[u8], acc: &mut [u8]) -> bool {
         let z = self.z;
-        let mut acc = vec![0u8; z];
         for row in &self.rows {
             acc.fill(0);
             for &(c, s) in row {
-                xor_shift(&mut acc, &cw[c * z..(c + 1) * z], s);
+                xor_shift(acc, &cw[c * z..(c + 1) * z], s);
             }
             if acc.iter().any(|&b| b != 0) {
                 return false;
@@ -304,20 +308,30 @@ impl NrCode {
         let mut used = iters;
         let mut converged = false;
 
+        // 工作区提到循环外：每行每轮不再分配。
+        let mut min1 = vec![f32::INFINITY; z];
+        let mut min2 = vec![f32::INFINITY; z];
+        let mut idx1 = vec![0usize; z];
+        let mut negatives = vec![0usize; z];
+        let mut sign_all = vec![1.0f32; z];
+        let mut acc = vec![0u8; z];
+
         for it in 0..iters {
-            for (r, row) in self.rows.iter().enumerate() {
-                let mut min1 = vec![f32::INFINITY; z];
-                let mut min2 = vec![f32::INFINITY; z];
-                let mut idx1 = vec![0usize; z];
-                let mut negatives = vec![0usize; z];
+            for r in 0..self.rows.len() {
+                let row = &self.rows[r];
+                min1.fill(f32::INFINITY);
+                min2.fill(f32::INFINITY);
+                idx1.fill(0);
+                negatives.fill(0);
 
                 {
                     let mrow = &msgs[r];
                     for (e, &(c, s)) in row.iter().enumerate() {
                         let base = c * z;
+                        let s = usize::from(s) % z;
+                        let mut v = base + s;
                         // 该块的循环移位：消息边连到变量 (base + (k + s) % z)。
                         for k in 0..z {
-                            let v = base + (k + usize::from(s)) % z;
                             let ext = post[v] - mrow[e * z + k];
                             if ext < 0.0 {
                                 negatives[k] += 1;
@@ -330,22 +344,24 @@ impl NrCode {
                             } else if mag < min2[k] {
                                 min2[k] = mag;
                             }
+                            v += 1;
+                            if v == base + z {
+                                v = base;
+                            }
                         }
                     }
                 }
 
-                let mut sign_all = vec![1.0f32; z];
                 for k in 0..z {
-                    if negatives[k] % 2 == 1 {
-                        sign_all[k] = -1.0;
-                    }
+                    sign_all[k] = if negatives[k] % 2 == 1 { -1.0 } else { 1.0 };
                 }
 
                 let mrow = &mut msgs[r];
                 for (e, &(c, s)) in row.iter().enumerate() {
                     let base = c * z;
+                    let s = usize::from(s) % z;
+                    let mut v = base + s;
                     for k in 0..z {
-                        let v = base + (k + usize::from(s)) % z;
                         let slot = e * z + k;
                         let old = mrow[slot];
                         let ext = post[v] - old;
@@ -354,6 +370,10 @@ impl NrCode {
                         let new = ALPHA * sign_all[k] * sign_ext * mag;
                         post[v] += new - old;
                         mrow[slot] = new;
+                        v += 1;
+                        if v == base + z {
+                            v = base;
+                        }
                     }
                 }
             }
@@ -361,7 +381,7 @@ impl NrCode {
             for v in 0..self.n {
                 bits[v] = u8::from(post[v] < 0.0);
             }
-            if self.syndrome_ok(&bits) {
+            if self.syndrome_ok_with(&bits, &mut acc) {
                 used = it + 1;
                 converged = true;
                 break;
@@ -448,7 +468,18 @@ pub fn select_lifting(bg: BaseGraph, k: usize) -> (usize, usize) {
 
 fn shift(src: &[u8], s: u16) -> Vec<u8> {
     let z = src.len();
-    (0..z).map(|i| src[(i + usize::from(s)) % z]).collect()
+    let s = usize::from(s) % z;
+    let mut j = s;
+    (0..z)
+        .map(|_| {
+            let b = src[j];
+            j += 1;
+            if j == z {
+                j = 0;
+            }
+            b
+        })
+        .collect()
 }
 
 /// 反向循环移位量：`S_{-s}`。
@@ -466,8 +497,13 @@ fn xor_into(dst: &mut [u8], src: &[u8]) {
 fn xor_shift(dst: &mut [u8], src: &[u8], s: u16) {
     let z = src.len();
     let s = usize::from(s) % z;
-    for (i, d) in dst.iter_mut().enumerate() {
-        *d ^= src[(i + s) % z];
+    let mut j = s;
+    for d in dst.iter_mut() {
+        *d ^= src[j];
+        j += 1;
+        if j == z {
+            j = 0;
+        }
     }
 }
 

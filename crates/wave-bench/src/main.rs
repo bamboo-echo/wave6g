@@ -23,6 +23,7 @@ fn main() {
     match mode.as_str() {
         "ldpc" => ldpc(),
         "nr" => nr(),
+        "nrber" => nrber(),
         "scratch" => scratch_ab(),
         "ftn" => ftn(),
         "all" => {
@@ -138,6 +139,49 @@ fn nr() {
             dec.as_secs_f64() * 1e6 / decode_rounds as f64,
             (decode_rounds * code.n()) as f64 / dec.as_secs_f64() / 1e6
         );
+    }
+}
+
+fn nrber() {
+    use wave_core::Rng;
+    use wave_fec::{BaseGraph, NrCode};
+
+    for (bg, z) in [(BaseGraph::Bg1, 384usize), (BaseGraph::Bg2, 384)] {
+        let code = NrCode::new(bg, z);
+        let zeros = vec![0u8; code.k()];
+        let cw = code.encode(&zeros);
+        assert!(code.syndrome_ok(&cw));
+        let rounds = 50usize;
+        for ebn0_db in [-1.0f64, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0] {
+            let rate = f64::from(code.rate());
+            let sigma = (1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0))).sqrt();
+            let mut rng = Rng::new(0x5eed_1234);
+            let mut errors = 0usize;
+            let mut failed = 0usize;
+            let mut iter_sum = 0usize;
+            for _ in 0..rounds {
+                let llr: Vec<f32> = (0..code.n())
+                    .map(|_| {
+                        let y = 1.0 + sigma * rng.gaussian();
+                        (2.0 * y / (sigma * sigma)) as f32
+                    })
+                    .collect();
+                let out = code.decode_f32(&llr, 20);
+                errors += out.bits.iter().filter(|&&b| b != 0).count();
+                if !out.converged {
+                    failed += 1;
+                }
+                iter_sum += out.iterations;
+            }
+            println!(
+                "nrber,bg={bg:?},z={z},rate={:.3},ebn0_db={ebn0_db:.1},ber={:.3e},fer={:.3},avg_iters={:.1},bits={}",
+                rate,
+                errors as f64 / (rounds * code.n()) as f64,
+                failed as f64 / rounds as f64,
+                iter_sum as f64 / rounds as f64,
+                rounds * code.n()
+            );
+        }
     }
 }
 

@@ -1,0 +1,8 @@
+nr,encode,bg=Bg1,z=384,k=8448,n=26112,rate=0.324,cw_per_s=16061.7,kbps=135689.0,sink=0
+nr,decode_f32,bg=Bg1,z=384,cw_per_s=2068.0,us_per_cw=483.6,nbps=54.0,iters=1,converged=20
+nr,encode,bg=Bg1,z=208,k=4576,n=14144,rate=0.324,cw_per_s=28528.2,kbps=130545.2,sink=0
+nr,decode_f32,bg=Bg1,z=208,cw_per_s=3694.8,us_per_cw=270.6,nbps=52.3,iters=1,converged=20
+nr,encode,bg=Bg2,z=384,k=3840,n=19968,rate=0.192,cw_per_s=27900.6,kbps=107138.4,sink=0
+nr,decode_f32,bg=Bg2,z=384,cw_per_s=3516.2,us_per_cw=284.4,nbps=70.2,iters=1,converged=20
+nr,encode,bg=Bg2,z=56,k=560,n=2912,rate=0.192,cw_per_s=164230.6,kbps=91969.1,sink=0
+nr,decode_f32,bg=Bg2,z=56,cw_per_s=25310.0,us_per_cw=39.5,nbps=73.7,iters=1,converged=20

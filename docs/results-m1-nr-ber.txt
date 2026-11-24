@@ -1,0 +1,14 @@
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=-1.0,ber=2.561e-1,fer=1.000,avg_iters=20.0,bits=1305600
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=-0.5,ber=2.408e-1,fer=1.000,avg_iters=20.0,bits=1305600
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=0.0,ber=2.198e-1,fer=1.000,avg_iters=20.0,bits=1305600
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=0.5,ber=1.335e-1,fer=0.940,avg_iters=19.9,bits=1305600
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=1.0,ber=0.000e0,fer=0.000,avg_iters=10.2,bits=1305600
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=1.5,ber=0.000e0,fer=0.000,avg_iters=6.7,bits=1305600
+nrber,bg=Bg1,z=384,rate=0.324,ebn0_db=2.0,ber=0.000e0,fer=0.000,avg_iters=5.1,bits=1305600
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=-1.0,ber=3.137e-1,fer=1.000,avg_iters=20.0,bits=998400
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=-0.5,ber=2.958e-1,fer=1.000,avg_iters=20.0,bits=998400
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=0.0,ber=1.811e-1,fer=0.900,avg_iters=19.9,bits=998400
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=0.5,ber=0.000e0,fer=0.000,avg_iters=12.3,bits=998400
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=1.0,ber=0.000e0,fer=0.000,avg_iters=8.0,bits=998400
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=1.5,ber=0.000e0,fer=0.000,avg_iters=6.1,bits=998400
+nrber,bg=Bg2,z=384,rate=0.192,ebn0_db=2.0,ber=0.000e0,fer=0.000,avg_iters=5.1,bits=998400
