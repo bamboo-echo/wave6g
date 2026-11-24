@@ -85,6 +85,18 @@ impl NrAvx2Scratch {
         }
     }
 
+    /// 码长 `N`。
+    #[must_use]
+    pub fn n(&self) -> usize {
+        self.code.n()
+    }
+
+    /// 信息位长度 `K`。
+    #[must_use]
+    pub fn k(&self) -> usize {
+        self.code.k()
+    }
+
     /// 解码 8 条码字；`llrs` 每条长度必须是 `N`。
     ///
     /// # Panics
@@ -102,6 +114,24 @@ impl NrAvx2Scratch {
             }
         }
         // SAFETY: `new` 已确认 AVX2 可用，输入长度在本函数已校验，缓冲区按 8 路分配。
+        unsafe { self.decode_loaded(iters) }
+    }
+
+    /// 扁平入口：`llr` 按 `b * N + v` 存放，长度 `8 * N`。
+    ///
+    /// # Panics
+    ///
+    /// `llr.len() != 8 * N` 时 panic。
+    pub fn decode_f32_flat(&mut self, llr: &[f32], iters: usize) -> NrOutcome<'_> {
+        let n = self.code.n();
+        assert_eq!(llr.len(), NR_BATCH * n, "扁平 LLR 长度必须是 8 * N");
+        for b in 0..NR_BATCH {
+            let src = &llr[b * n..(b + 1) * n];
+            for v in 0..n {
+                self.post[v * NR_BATCH + b] = src[v];
+            }
+        }
+        // SAFETY: `new` 已确认 AVX2 可用，输入长度已校验。
         unsafe { self.decode_loaded(iters) }
     }
 

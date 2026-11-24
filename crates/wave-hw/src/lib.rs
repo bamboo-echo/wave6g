@@ -17,9 +17,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use wave_fec::{BatchScratch, K, N, decode_f32, decode_i8, encode};
 use wave_simd::{Avx2Scratch, BATCH as AVX2_BATCH};
+#[cfg(target_arch = "x86_64")]
+use wave_simd::{NR_BATCH, NrAvx2Scratch};
 
 /// 协议版本。
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// 后端标识：0 = 标量。
 pub const BACKEND_SCALAR: u32 = 0;
 /// 后端标识：1 = AVX2（仅 16 路批句柄）。
@@ -268,6 +270,130 @@ pub unsafe extern "C" fn wave_batch_decode_i8(
     .unwrap_or(-1)
 }
 
+#[cfg(target_arch = "x86_64")]
+pub struct WaveNrBatch {
+    scratch: NrAvx2Scratch,
+    n: usize,
+    k: usize,
+}
+
+/// 创建 38.212 NR 8 路 AVX2 批解码句柄；`bg` 为 1/2，`z` 必须是合法 lifting。
+///
+/// 失败返回空指针。句柄用完必须交给 `wave_nr_batch_free`。
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn wave_nr_batch_new(bg: u32, z: u32) -> *mut WaveNrBatch {
+    let bg = match bg {
+        1 => wave_fec::BaseGraph::Bg1,
+        2 => wave_fec::BaseGraph::Bg2,
+        _ => return std::ptr::null_mut(),
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        #[allow(clippy::cast_possible_truncation)]
+        let z = z as usize;
+        let scratch = NrAvx2Scratch::new(bg, z);
+        let (n, k) = (scratch.n(), scratch.k());
+        Box::into_raw(Box::new(WaveNrBatch { scratch, n, k }))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// 释放 NR 批句柄；空指针安全。
+///
+/// # Safety
+///
+/// `handle` 必须来自 `wave_nr_batch_new` 且尚未释放。
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wave_nr_batch_free(handle: *mut WaveNrBatch) {
+    if !handle.is_null() {
+        // SAFETY: 调用方保证指针来自 wave_nr_batch_new 且只释放一次。
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+/// NR 句柄的码长 `N`；空指针返回 0。
+///
+/// # Safety
+///
+/// `handle` 必须有效或为空。
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wave_nr_batch_n(handle: *const WaveNrBatch) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: 调用方保证指针有效。
+    unsafe { (*handle).n }
+}
+
+/// NR 句柄的信息位长度 `K`；空指针返回 0。
+///
+/// # Safety
+///
+/// `handle` 必须有效或为空。
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wave_nr_batch_k(handle: *const WaveNrBatch) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: 调用方保证指针有效。
+    unsafe { (*handle).k }
+}
+
+/// NR 批解码：`llr` 为 `8 * N` 个 f32（按 `b * N + v`），`out` 为 `8 * N` 字节。
+///
+/// `converged` 可为空或指向 8 字节。返回 1 整批收敛、0 有码字未收敛、-1 panic、-2 空指针。
+///
+/// # Safety
+///
+/// `handle` 必须来自 `wave_nr_batch_new`；`llr` 至少 `8 * N` 个 f32，
+/// `out` 至少 `8 * N` 字节；调用期间不得并发释放句柄。
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wave_nr_batch_decode_f32(
+    handle: *mut WaveNrBatch,
+    llr: *const f32,
+    out: *mut u8,
+    iters: u32,
+    converged: *mut u8,
+) -> i32 {
+    if handle.is_null() || llr.is_null() || out.is_null() {
+        return -2;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 调用方按契约保证句柄与缓冲区有效。
+        let (n, scratch) = unsafe { ((*handle).n, &mut (*handle).scratch) };
+        let total = NR_BATCH * n;
+        // SAFETY: `llr` 至少 total 个 f32。
+        let values = unsafe { std::slice::from_raw_parts(llr, total) };
+        let outcome = scratch.decode_f32_flat(values, iters as usize);
+        for b in 0..NR_BATCH {
+            for v in 0..n {
+                // SAFETY: `out` 至少 total 字节。
+                unsafe {
+                    *out.add(b * n + v) = outcome.bits[v * NR_BATCH + b];
+                }
+            }
+        }
+        let mut all = 1i32;
+        if !converged.is_null() {
+            for b in 0..NR_BATCH {
+                // SAFETY: 调用方保证 converged 至少 8 字节。
+                unsafe {
+                    *converged.add(b) = u8::from(outcome.converged[b]);
+                }
+            }
+        }
+        if !outcome.converged.iter().all(|&c| c) {
+            all = 0;
+        }
+        all
+    }))
+    .unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +477,51 @@ mod tests {
                 assert_eq!(&out[b * N..b * N + K], &infos[b][..]);
             }
             wave_batch_free(handle);
+        }
+    }
+
+    #[test]
+    fn nr_batch_ffi_roundtrip() {
+        use wave_fec::{BaseGraph, NrCode};
+
+        if wave_backend() != BACKEND_AVX2 {
+            return;
+        }
+        let code = NrCode::new(BaseGraph::Bg1, 64);
+        let n = code.n();
+        let k = code.k();
+        let mut flat = vec![0.0f32; NR_BATCH * n];
+        let mut infos = Vec::new();
+        for b in 0..NR_BATCH {
+            let info: Vec<u8> = (0..k).map(|i| u8::from((i * 7 + b * 3) % 5 < 2)).collect();
+            let cw = code.encode(&info);
+            for v in 0..n {
+                flat[b * n + v] = if cw[v] == 0 { 8.0 } else { -8.0 };
+            }
+            infos.push(info);
+        }
+
+        // SAFETY: 参数长度按契约给足；句柄由 wave_nr_batch_new 创建。
+        unsafe {
+            let handle = wave_nr_batch_new(1, 64);
+            assert!(!handle.is_null());
+            assert_eq!(wave_nr_batch_n(handle), n);
+            assert_eq!(wave_nr_batch_k(handle), k);
+            let mut out = vec![0u8; NR_BATCH * n];
+            let mut converged = vec![0u8; NR_BATCH];
+            let rc = wave_nr_batch_decode_f32(
+                handle,
+                flat.as_ptr(),
+                out.as_mut_ptr(),
+                20,
+                converged.as_mut_ptr(),
+            );
+            assert_eq!(rc, 1);
+            for b in 0..NR_BATCH {
+                assert_eq!(converged[b], 1, "第 {b} 条未收敛");
+                assert_eq!(&out[b * n..b * n + k], &infos[b][..]);
+            }
+            wave_nr_batch_free(handle);
         }
     }
 

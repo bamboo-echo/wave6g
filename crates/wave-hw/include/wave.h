@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* 版本 3：批句柄按运行时能力选标量/AVX2。 */
+/* 版本 4：新增 38.212 NR 8 路 AVX2 批解码句柄。 */
 uint32_t wave_version(void);
 
 /* 本进程可用后端：0 = 标量，1 = AVX2 可用（仅 16 路批句柄）。单路始终标量。 */
@@ -45,6 +45,31 @@ int32_t wave_batch_decode_i8(WaveBatch *handle,
                              uint8_t *out,
                              uint32_t iters,
                              uint8_t *converged);
+
+/*
+ * 38.212 NR LDPC 批解码句柄（固定 8 路、AVX2、f32 LLR）。
+ *
+ * bg：1 = BG1，2 = BG2；z 必须是 38.212 表 5.3.2-1 的 lifting。
+ * 失败返回 NULL。N/K 由句柄查询。
+ */
+typedef struct WaveNrBatch WaveNrBatch;
+
+WaveNrBatch *wave_nr_batch_new(uint32_t bg, uint32_t z);
+void wave_nr_batch_free(WaveNrBatch *handle);
+size_t wave_nr_batch_n(const WaveNrBatch *handle);
+size_t wave_nr_batch_k(const WaveNrBatch *handle);
+
+/*
+ * llr 长度 8 * N，按 b * N + v 排；out 长度 8 * N；
+ * converged 可为 NULL，否则长度 8。
+ *
+ * 返回 1 整批收敛、0 有码字未收敛、-1 panic、-2 空指针。
+ */
+int32_t wave_nr_batch_decode_f32(WaveNrBatch *handle,
+                                 const float *llr,
+                                 uint8_t *out,
+                                 uint32_t iters,
+                                 uint8_t *converged);
 
 #ifdef __cplusplus
 }

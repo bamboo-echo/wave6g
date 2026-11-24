@@ -106,6 +106,24 @@
 不是单块延迟**。工作区约 5 MB（post + msgs f32），超出 L2，继续加 lane 会被
 内存带宽吃掉。原始读数 `docs/results-m1-nr-batch.txt`。
 
+### C ABI
+
+协议版本 4 新增：
+
+```c
+typedef struct WaveNrBatch WaveNrBatch;
+WaveNrBatch *wave_nr_batch_new(uint32_t bg, uint32_t z);
+void wave_nr_batch_free(WaveNrBatch *handle);
+size_t wave_nr_batch_n(const WaveNrBatch *handle);
+size_t wave_nr_batch_k(const WaveNrBatch *handle);
+int32_t wave_nr_batch_decode_f32(WaveNrBatch *handle,
+                                 const float *llr, uint8_t *out,
+                                 uint32_t iters, uint8_t *converged);
+```
+
+`llr`/`out` 都是 `8 * N`，按 `b * N + v` 排；返回 1 整批收敛、0 有码字未收敛。
+DLL 已用 objdump 核对导出。`wave_hw.dll` 在 `F:\cargo-target-wave6g\release\`。
+
 ## 未做 / 边界
 
 - **没有做速率匹配的 limited buffer / filler**：`Ncb` 固定为 `N-2Z`，
