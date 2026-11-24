@@ -15,7 +15,7 @@ pub mod nr_segment;
 mod polar;
 mod polar_tables;
 
-pub use nr::{BaseGraph, LIFTING_SETS, NrCode, find_lifting, select_lifting};
+pub use nr::{BaseGraph, LIFTING_SETS, NrCode, find_lifting, select_lifting, select_lifting_kb};
 pub use polar::PolarCode;
 
 pub use crc::{

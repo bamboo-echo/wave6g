@@ -50,12 +50,33 @@ impl BaseGraph {
         }
     }
 
-    /// 系统块列数 `Kb`。
+    /// 系统块列数 `Kb`（BG1=22，BG2 的最大值=10）。
     #[must_use]
     pub fn kb(self) -> usize {
         match self {
             Self::Bg1 => 22,
             Self::Bg2 => 10,
+        }
+    }
+
+    /// 38.212 的 BG2 小块 `Kb` 选择；BG1 始终 22。
+    ///
+    /// `k` 是待编码的信息位数（含块 CRC）。
+    #[must_use]
+    pub fn kb_for(self, k: usize) -> usize {
+        match self {
+            Self::Bg1 => 22,
+            Self::Bg2 => {
+                if k > 640 {
+                    10
+                } else if k > 560 {
+                    9
+                } else if k > 192 {
+                    8
+                } else {
+                    6
+                }
+            }
         }
     }
 
@@ -72,6 +93,7 @@ pub struct NrCode {
     bg: BaseGraph,
     z: usize,
     i_ls: usize,
+    kb: usize,
     k: usize,
     n: usize,
     rows: Vec<Vec<(usize, u16)>>,
@@ -85,25 +107,55 @@ impl NrCode {
     /// `z` 不在 lifting 表里时 panic。
     #[must_use]
     pub fn new(bg: BaseGraph, z: usize) -> Self {
+        Self::new_with_kb(bg, z, bg.kb())
+    }
+
+    /// 按指定 `Kb` 构造；BG2 支持 6/8/9/10，BG1 只支持 22。
+    ///
+    /// `Kb` 小于最大值时删掉系统列 `Kb..max-1`，后面的校验列整体左移。
+    ///
+    /// # Panics
+    ///
+    /// `z` 不合法或 `Kb` 不属于该基图时 panic。
+    #[must_use]
+    pub fn new_with_kb(bg: BaseGraph, z: usize, kb: usize) -> Self {
         let (i_ls, _) = find_lifting(z).unwrap_or_else(|| {
             panic!("lifting z={z} 不在 38.212 表 5.3.2-1 中");
         });
-        let kb = bg.kb();
+        let max_kb = bg.kb();
+        assert!(kb > 0 && kb <= max_kb, "Kb={kb} 超出基图");
+        if bg == BaseGraph::Bg1 {
+            assert_eq!(kb, 22, "BG1 只支持 Kb=22");
+        }
+        let drop = max_kb - kb;
         let mut rows: Vec<Vec<(usize, u16)>> = vec![Vec::new(); bg.rows()];
         for e in bg.entries() {
             let s = e.shifts[i_ls];
-            if s >= 0 {
-                rows[usize::from(e.row)].push((usize::from(e.col), s as u16));
+            if s < 0 {
+                continue;
+            }
+            let c = usize::from(e.col);
+            if c < kb {
+                rows[usize::from(e.row)].push((c, s as u16));
+            } else if c >= max_kb {
+                rows[usize::from(e.row)].push((c - drop, s as u16));
             }
         }
         Self {
             bg,
             z,
             i_ls,
+            kb,
             k: kb * z,
-            n: bg.cols() * z,
+            n: (bg.cols() - drop) * z,
             rows,
         }
+    }
+
+    /// 本码实际使用的 `Kb`。
+    #[must_use]
+    pub fn kb(&self) -> usize {
+        self.kb
     }
 
     /// lifting 大小 `Z`。
@@ -157,7 +209,7 @@ impl NrCode {
     pub fn encode(&self, info: &[u8]) -> Vec<u8> {
         assert_eq!(info.len(), self.k, "信息位长度必须是 K");
         let z = self.z;
-        let kb = self.bg.kb();
+        let kb = self.kb;
         let mut cw = vec![0u8; self.n];
         cw[..self.k].copy_from_slice(info);
 
@@ -662,9 +714,19 @@ pub fn find_lifting(z: usize) -> Option<(usize, usize)> {
 /// `k` 超过该基图最大信息位时 panic。
 #[must_use]
 pub fn select_lifting(bg: BaseGraph, k: usize) -> (usize, usize) {
-    let kb = bg.kb();
-    let max = kb * usize::from(*LIFTING_SETS[1].last().unwrap_or(&384));
-    assert!(k <= max, "k={k} 超过基图最大 K={max}");
+    select_lifting_kb(bg, k, bg.kb())
+}
+
+/// 指定 `Kb` 时选 lifting：返回满足 `Kb * Z >= k` 的最小 Z。
+///
+/// # Panics
+///
+/// `Kb` 非法或 `k` 超过 `Kb * 384` 时 panic。
+#[must_use]
+pub fn select_lifting_kb(bg: BaseGraph, k: usize, kb: usize) -> (usize, usize) {
+    assert!(kb > 0 && kb <= bg.kb(), "Kb={kb} 非法");
+    let max = kb * 384;
+    assert!(k <= max, "k={k} 超过 Kb={kb} 的最大 K={max}");
     let mut best = (usize::MAX, 0usize);
     for (i_ls, set) in LIFTING_SETS.iter().enumerate() {
         for &z in *set {

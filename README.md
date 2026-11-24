@@ -8,7 +8,7 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC24A/CRC11 的 CA-SCL、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 36 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC24A/CRC11 的 CA-SCL、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 37 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 14 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 5 测试 |
@@ -59,12 +59,14 @@ BER（Z=384、50 码字、固定种子）：BG1（rate 0.324）在 0.5→1.0 dB 
 0.8 归一化后 1 dB 与 f32 同为 BER=0，0.5 dB 上 BG2 有 1.6e-4 的量化损失。
 
 码块分段 `TbSegmenter`（38.212 5.2.2）：BG1/BG2 的 `Kcb` 为 8448/3840；`B>Kcb`
-时按 `Kcb-24` 分段、每段 CRC24B，选 lifting 后 filler 放在信息位最前。BG1 9000 bit
-分成 2 段（Z=208，N=14144），编码/解码闭环；干净码字 100 次解码全对，解码要求
-LDPC 收敛 + CRC24B 通过。速率匹配 `rate_match_limited` 会跳过 filler 和 `Ncb`
-之外的位置，反向把 filler 置 `+1e6`；`Ncb=8000` 的 BG1 9000 bit 两段闭环通过，
-`Ncb=1000` 时系统位不足、CRC 拒绝。限制：`Ncb` 由调用方显式给，不自动从
-TBS_LBRM 推导；输入必须已带 TB CRC24A。详见 `docs/M1-nr.md`。
+时按 `Kcb-24` 分段、每段 CRC24B，选 lifting 后 filler 放在信息位最前。BG2 小块
+按 `K` 选 `Kb=6/8/9/10`，把系统列 `Kb..9` 删掉、校验列左移；100/300/600 bit 的
+`Kb` 分别是 6/8/9，编码后都验了 `H·c=0`。BG1 9000 bit 分成 2 段（Z=208，
+N=14144），编码/解码闭环；干净码字 100 次解码全对，解码要求 LDPC 收敛 +
+CRC24B 通过。速率匹配 `rate_match_limited` 会跳过 filler 和 `Ncb` 之外的位置，
+反向把 filler 置 `+1e6`；`Ncb=8000` 的 BG1 9000 bit 两段闭环通过，`Ncb=1000`
+时系统位不足、CRC 拒绝。限制：`Ncb` 由调用方显式给，不自动从 TBS_LBRM 推导；
+输入必须已带 TB CRC24A。详见 `docs/M1-nr.md`。
 
 ### 38.212 Polar
 

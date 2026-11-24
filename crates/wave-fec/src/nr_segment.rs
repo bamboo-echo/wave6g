@@ -8,11 +8,12 @@
 //! 没有做 TB CRC24A 的添加、没有做 limited buffer / filler 在速率匹配里的跳过。
 
 use crate::crc::{append_crc24b, check_crc24b};
-use crate::nr::{BaseGraph, NrCode, select_lifting};
+use crate::nr::{BaseGraph, NrCode, select_lifting_kb};
 
 /// 分段后的传输块。
 pub struct TbSegmenter {
     bg: BaseGraph,
+    kb: usize,
     c: usize,
     k_full: usize,
     z: usize,
@@ -46,8 +47,10 @@ impl TbSegmenter {
         } else {
             b.div_ceil(c) + 24
         };
-        let (z, _) = select_lifting(bg, k);
-        let k_full = bg.kb() * z;
+        let kb = bg.kb_for(k);
+        let (z, _) = select_lifting_kb(bg, k, kb);
+        let k_full = kb * z;
+        assert!(k_full >= k);
 
         // 尽量均分；前 b % c 段多 1 位。
         let base = b / c;
@@ -60,9 +63,10 @@ impl TbSegmenter {
             .iter()
             .map(|&len| k_full - len - crc_len)
             .collect();
-        let code = NrCode::new(bg, z);
+        let code = NrCode::new_with_kb(bg, z, kb);
         Self {
             bg,
+            kb,
             c,
             k_full,
             z,
@@ -83,6 +87,12 @@ impl TbSegmenter {
     #[must_use]
     pub fn c(&self) -> usize {
         self.c
+    }
+
+    /// 本传输块使用的 `Kb`（BG2 小块会降到 6/8/9）。
+    #[must_use]
+    pub fn kb(&self) -> usize {
+        self.kb
     }
 
     /// 每段的 lifting `Z`（所有段共用）。
@@ -307,6 +317,28 @@ mod tests {
         let llrs: Vec<Vec<f32>> = cws.iter().map(|cw| clean_llr(cw)).collect();
         let out = seg.decode(&llrs, 20).expect("干净码字应通过 CRC24B");
         assert_eq!(out, tb);
+    }
+
+    #[test]
+    fn bg2_small_blocks_use_reduced_kb() {
+        for (b, kb, z, n) in [
+            (100usize, 6usize, 18usize, 864usize),
+            (300, 8, 40, 2000),
+            (600, 9, 72, 3672),
+            (800, 10, 80, 4160),
+        ] {
+            let seg = TbSegmenter::new(BaseGraph::Bg2, b);
+            assert_eq!(seg.kb(), kb, "b={b}");
+            assert_eq!(seg.z(), z, "b={b}");
+            assert_eq!(seg.n(), n, "b={b}");
+            let tb = payload(b);
+            let cw = &seg.encode(&tb)[0];
+            assert!(seg.code.syndrome_ok(cw), "b={b} 编码不满足 H·c=0");
+            let out = seg
+                .decode(&[clean_llr(cw)], 20)
+                .expect("小码块应能解码");
+            assert_eq!(out, tb, "b={b}");
+        }
     }
 
     #[test]

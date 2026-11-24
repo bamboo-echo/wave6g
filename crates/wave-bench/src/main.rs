@@ -150,6 +150,9 @@ fn nr_segment() {
     let cases = [
         (BaseGraph::Bg1, 500usize),
         (BaseGraph::Bg1, 9000),
+        (BaseGraph::Bg2, 100),
+        (BaseGraph::Bg2, 300),
+        (BaseGraph::Bg2, 600),
         (BaseGraph::Bg2, 1200),
         (BaseGraph::Bg2, 8000),
     ];
@@ -179,7 +182,8 @@ fn nr_segment() {
         }
         let decode = start.elapsed().as_secs_f64() / rounds as f64;
         println!(
-            "nr_segment,bg={bg:?},tb={b},c={},z={},k_full={},n={},filler0={},encode_us={:.1},decode_us={:.1},encode_mbps={:.1},decode_mbps={:.1},ok={}",
+            "nr_segment,bg={bg:?},tb={b},kb={},c={},z={},k_full={},n={},filler0={},encode_us={:.1},decode_us={:.1},encode_mbps={:.1},decode_mbps={:.1},ok={}",
+            seg.kb(),
             seg.c(),
             seg.z(),
             seg.k_full(),
