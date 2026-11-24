@@ -10,13 +10,13 @@
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
 | `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配与软解逆操作）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC24A/CRC11 的 CA-SCL、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 28 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
-| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零 | 7 测试 + 实测曲线 |
+| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 14 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 5 测试 |
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 8 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
 **没有做**：LDPC 速率匹配的 limited buffer / filler、码块分段、Polar 的 CRC6/16/PC
-位与早停/fast-SCL、OFDM 的导频/信道估计/同步/均衡、OTFS、GPU 内核、真实 FPGA 比特流。
+位与早停/fast-SCL、OFDM 的时变信道跟踪与同步/CFO、OTFS、GPU 内核、真实 FPGA 比特流。
 见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"。
 
 ## 读数（同机，release）
@@ -92,9 +92,13 @@ CP-OFDM（FFT 64、CP 16、63 个数据子载波），无编码 QPSK 在 2/4/6 d
 64QAM 10 dB 仍有 2.7e-2（max-log 的损失，且样本只有 1.9 万 bit）。
 两径（延迟 3、CP 16）加已知信道迫零后，6 dB 的 QPSK BER 从 2.4e-3 退到
 1.5e-2：CP 消了 ISI，但 ZF 放大深衰落子载波的噪声，约 1.5 dB 代价。
-自造 LDPC（rate 1/2）+ QPSK + OFDM 的编码链路在 2/3/4 dB 的 BER 是
-7.1e-3 / 8.2e-4 / 7.8e-5；5 dB 这次为 0（上一轮 7.8e-5），是 200 码字的统计波动
-或错误平台，不据此画瀑布。**没有导频、信道估计和同步；多径也是已知信道。**
+再补 comb 导频（每 4 个子载波一个、25.4% 开销、4 符号平均）和 DFT 插值 + MMSE：
+两径下 4/6/8/10 dB 的 BER 是 4.3e-2 / 2.4e-2 / 1.0e-2 / 3.6e-3；同 SNR 已知信道
+是 3.3e-2 / 1.7e-2 / 7.6e-3 / 2.2e-3，不均衡是 7.9e-2 / 5.7e-2 / 3.9e-2 / 2.4e-2。
+估计链路比不均衡好一个数量级，但离理想仍有 1.3–1.7 倍的 BER 差距，差距来自
+导频噪声，不粉饰。自造 LDPC（rate 1/2）+ QPSK + OFDM 的编码链路在 2/3/4 dB
+的 BER 是 7.1e-3 / 8.2e-4 / 7.8e-5；5 dB 这次为 0（上一轮 7.8e-5），是 200 码字的
+统计波动或错误平台，不据此画瀑布。**导频只支持时不变信道；仍无同步、CFO。**
 详见 `docs/M1-ofdm.md`。
 
 ## 跑

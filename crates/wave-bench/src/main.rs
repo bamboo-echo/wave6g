@@ -32,6 +32,7 @@ fn main() {
         "nr_i8" => nr_i8(),
         "scratch" => scratch_ab(),
         "ofdm" => ofdm(),
+        "ofdm_pilot" => ofdm_pilot(),
         "ftn" => ftn(),
         "all" => {
             ldpc();
@@ -561,6 +562,92 @@ fn nr_i8() {
             (scalar_rounds * NR_I8_BATCH * n) as f64 / scalar.as_secs_f64() / 1e6
         );
     }
+}
+
+fn ofdm_pilot() {
+    use wave_core::Rng;
+    use wave_ofdm::{CombPilots, Tap};
+
+    let frame = CombPilots::new(64, 16, 4, 4);
+    let bins = frame.data_symbols();
+    let taps = [
+        Tap {
+            delay: 0,
+            gain: Complex32::new(1.0, 0.0),
+        },
+        Tap {
+            delay: 3,
+            gain: Complex32::new(0.5, -0.2),
+        },
+    ];
+    let mut rng = Rng::new(0x0fde_5678);
+    let mut state = 0x9e37_79b9u32;
+    let frames = 400usize;
+    for ebn0_db in [4.0f64, 6.0, 8.0, 10.0] {
+        let ebn0 = 10f64.powf(ebn0_db / 10.0);
+        let sigma2 = (1.0 / (2.0 * ebn0)) as f32;
+        let sigma = (sigma2 / 2.0).sqrt();
+        let mut err_est = 0usize;
+        let mut err_genie = 0usize;
+        let mut err_raw = 0usize;
+        for _ in 0..frames {
+            let bits: Vec<u8> = (0..2 * bins)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    u8::from((state >> 31) & 1 == 1)
+                })
+                .collect();
+            let symbols = {
+                let mut s = Vec::with_capacity(bins);
+                for b in bits.chunks_exact(2) {
+                    let re = if b[0] == 0 { 1.0 } else { -1.0 };
+                    let im = if b[1] == 0 { 1.0 } else { -1.0 };
+                    s.push(Complex32::new(re, im).scale(std::f32::consts::FRAC_1_SQRT_2));
+                }
+                s
+            };
+            let tx = frame.modulate(&symbols);
+            let rx: Vec<_> = tx
+                .iter()
+                .map(|symbol| {
+                    let mut s = frame.ofdm().pass_channel(symbol, &taps);
+                    add_awgn(&mut s, sigma, &mut rng);
+                    s
+                })
+                .collect();
+            let grids = frame.demodulate(&rx);
+            let estimate = frame.estimate(&grids);
+            let out = frame.equalize(&grids, &estimate);
+            err_est += hard_error(&out, &bits);
+            let genie = frame.genie_estimate(&taps, sigma2);
+            let out = frame.equalize(&grids, &genie);
+            err_genie += hard_error(&out, &bits);
+            let raw: Vec<Complex32> = grids
+                .iter()
+                .flat_map(|g| frame.data_bins().iter().map(|&b| g[b - 1]))
+                .collect();
+            err_raw += hard_error(&raw, &bits);
+        }
+        let total = frames * 2 * bins;
+        println!(
+            "ofdm_pilot,mod=Qpsk,fft=64,cp=16,spacing=4,symbols=4,pilot_overhead={:.1}%,ebn0_db={ebn0_db:.0},ber_est={:.3e},ber_genie={:.3e},ber_raw={:.3e},bits={total}",
+            (frame.pilot_bins().len() as f64 / 63.0) * 100.0,
+            err_est as f64 / total as f64,
+            err_genie as f64 / total as f64,
+            err_raw as f64 / total as f64
+        );
+    }
+}
+
+fn hard_error(symbols: &[Complex32], bits: &[u8]) -> usize {
+    symbols
+        .iter()
+        .flat_map(|s| [u8::from(s.re < 0.0), u8::from(s.im < 0.0)])
+        .zip(bits)
+        .filter(|&(a, b)| a != *b)
+        .count()
 }
 
 fn ofdm() {

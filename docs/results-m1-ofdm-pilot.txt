@@ -1,0 +1,4 @@
+ofdm_pilot,mod=Qpsk,fft=64,cp=16,spacing=4,symbols=4,pilot_overhead=25.4%,ebn0_db=4,ber_est=4.273e-2,ber_genie=3.340e-2,ber_raw=7.929e-2,bits=150400
+ofdm_pilot,mod=Qpsk,fft=64,cp=16,spacing=4,symbols=4,pilot_overhead=25.4%,ebn0_db=6,ber_est=2.383e-2,ber_genie=1.747e-2,ber_raw=5.664e-2,bits=150400
+ofdm_pilot,mod=Qpsk,fft=64,cp=16,spacing=4,symbols=4,pilot_overhead=25.4%,ebn0_db=8,ber_est=1.039e-2,ber_genie=7.553e-3,ber_raw=3.913e-2,bits=150400
+ofdm_pilot,mod=Qpsk,fft=64,cp=16,spacing=4,symbols=4,pilot_overhead=25.4%,ebn0_db=10,ber_est=3.610e-3,ber_genie=2.174e-3,ber_raw=2.376e-2,bits=150400

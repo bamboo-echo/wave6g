@@ -3,6 +3,7 @@
 use wave_core::{Complex32, fft};
 
 /// 一个 CP-OFDM 配置。
+#[derive(Clone, Debug)]
 pub struct Ofdm {
     n: usize,
     cp: usize,
