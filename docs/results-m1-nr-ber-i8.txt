@@ -1,0 +1,14 @@
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=-1.0,ber_f32=2.561e-1,fer_f32=1.000,ber_i8=2.462e-1,fer_i8=1.000,avg_iters_i8=20.0,bits=1305600
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=-0.5,ber_f32=2.408e-1,fer_f32=1.000,ber_i8=2.309e-1,fer_i8=1.000,avg_iters_i8=20.0,bits=1305600
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=0.0,ber_f32=2.198e-1,fer_f32=1.000,ber_i8=2.120e-1,fer_i8=1.000,avg_iters_i8=20.0,bits=1305600
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=0.5,ber_f32=1.335e-1,fer_f32=0.940,ber_i8=1.406e-1,fer_i8=0.980,avg_iters_i8=19.9,bits=1305600
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=1.0,ber_f32=0.000e0,fer_f32=0.000,ber_i8=0.000e0,fer_i8=0.000,avg_iters_i8=10.3,bits=1305600
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=1.5,ber_f32=0.000e0,fer_f32=0.000,ber_i8=0.000e0,fer_i8=0.000,avg_iters_i8=6.8,bits=1305600
+nrber_i8,bg=Bg1,z=384,rate=0.324,ebn0_db=2.0,ber_f32=0.000e0,fer_f32=0.000,ber_i8=0.000e0,fer_i8=0.000,avg_iters_i8=5.2,bits=1305600
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=-1.0,ber_f32=3.137e-1,fer_f32=1.000,ber_i8=3.000e-1,fer_i8=1.000,avg_iters_i8=20.0,bits=998400
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=-0.5,ber_f32=2.958e-1,fer_f32=1.000,ber_i8=2.833e-1,fer_i8=1.000,avg_iters_i8=20.0,bits=998400
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=0.0,ber_f32=1.811e-1,fer_f32=0.900,ber_i8=1.796e-1,fer_i8=0.920,avg_iters_i8=20.0,bits=998400
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=0.5,ber_f32=0.000e0,fer_f32=0.000,ber_i8=1.613e-4,fer_i8=0.020,avg_iters_i8=12.5,bits=998400
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=1.0,ber_f32=0.000e0,fer_f32=0.000,ber_i8=0.000e0,fer_i8=0.000,avg_iters_i8=8.0,bits=998400
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=1.5,ber_f32=0.000e0,fer_f32=0.000,ber_i8=0.000e0,fer_i8=0.000,avg_iters_i8=6.2,bits=998400
+nrber_i8,bg=Bg2,z=384,rate=0.192,ebn0_db=2.0,ber_f32=0.000e0,fer_f32=0.000,ber_i8=0.000e0,fer_i8=0.000,avg_iters_i8=5.0,bits=998400

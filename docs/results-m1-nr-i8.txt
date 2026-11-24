@@ -1,0 +1,4 @@
+nr_i8,avx2,bg=Bg1,z=384,batch=16,rounds=50,us_per_batch=1205.6,us_per_cw=75.3,nbps=346.6
+nr_i8,scalar,bg=Bg1,z=384,rounds=5,us_per_batch=6355.6,us_per_cw=397.2,nbps=65.7
+nr_i8,avx2,bg=Bg2,z=384,batch=16,rounds=50,us_per_batch=636.2,us_per_cw=39.8,nbps=502.2
+nr_i8,scalar,bg=Bg2,z=384,rounds=5,us_per_batch=4291.3,us_per_cw=268.2,nbps=74.5

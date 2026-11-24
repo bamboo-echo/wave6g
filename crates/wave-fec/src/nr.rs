@@ -401,6 +401,114 @@ impl NrCode {
         }
     }
 
+    /// 定点分层 min-sum 解码：i16 后验、i8 消息、无归一化因子。
+    ///
+    /// 这是 AVX2 16 路 i8 内核的逐位参考实现；后验夹在 ±2048、消息夹在 ±127。
+    ///
+    /// # Panics
+    ///
+    /// `llr.len() != N` 时 panic。
+    #[must_use]
+    pub fn decode_i8(&self, llr: &[i8], iters: usize) -> DecodeResult {
+        assert_eq!(llr.len(), self.n);
+        let z = self.z;
+        let mut post: Vec<i16> = llr.iter().map(|&v| i16::from(v)).collect();
+        let mut msgs: Vec<Vec<i8>> = self
+            .rows
+            .iter()
+            .map(|row| vec![0i8; row.len() * z])
+            .collect();
+        let mut bits = vec![0u8; self.n];
+        let mut used = iters;
+        let mut converged = false;
+
+        let mut min1 = vec![i16::MAX; z];
+        let mut min2 = vec![i16::MAX; z];
+        let mut idx1 = vec![0usize; z];
+        let mut negatives = vec![0usize; z];
+        let mut acc = vec![0u8; z];
+
+        for it in 0..iters {
+            for r in 0..self.rows.len() {
+                let row = &self.rows[r];
+                min1.fill(i16::MAX);
+                min2.fill(i16::MAX);
+                idx1.fill(0);
+                negatives.fill(0);
+
+                {
+                    let mrow = &msgs[r];
+                    for (e, &(c, s)) in row.iter().enumerate() {
+                        let base = c * z;
+                        let s = usize::from(s) % z;
+                        let mut v = base + s;
+                        for k in 0..z {
+                            let ext = post[v] - i16::from(mrow[e * z + k]);
+                            if ext < 0 {
+                                negatives[k] += 1;
+                            }
+                            let mag = ext.abs();
+                            if mag < min1[k] {
+                                min2[k] = min1[k];
+                                min1[k] = mag;
+                                idx1[k] = e;
+                            } else if mag < min2[k] {
+                                min2[k] = mag;
+                            }
+                            v += 1;
+                            if v == base + z {
+                                v = base;
+                            }
+                        }
+                    }
+                }
+
+                let mrow = &mut msgs[r];
+                for (e, &(c, s)) in row.iter().enumerate() {
+                    let base = c * z;
+                    let s = usize::from(s) % z;
+                    let mut v = base + s;
+                    for k in 0..z {
+                        let slot = e * z + k;
+                        let old = i16::from(mrow[slot]);
+                        let ext = post[v] - old;
+                        let sign_ext: i16 = if ext < 0 { -1 } else { 1 };
+                        let sign_all: i16 = if negatives[k] % 2 == 1 { -1 } else { 1 };
+                        let mag = if idx1[k] == e { min2[k] } else { min1[k] };
+                        // 0.8 归一化，与 AVX2 的 pmulhrsw 常数一致。
+                        let scaled = (i32::from(mag) * 26_214 + 16_384) >> 15;
+                        let new = (sign_all * sign_ext * i16::try_from(scaled).expect("scaled"))
+                            .clamp(-127, 127);
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            mrow[slot] = new as i8;
+                        }
+                        post[v] = (post[v] - old + new).clamp(-2048, 2048);
+                        v += 1;
+                        if v == base + z {
+                            v = base;
+                        }
+                    }
+                }
+            }
+
+            for v in 0..self.n {
+                bits[v] = u8::from(post[v] < 0);
+            }
+            if self.syndrome_ok_with(&bits, &mut acc) {
+                used = it + 1;
+                converged = true;
+                break;
+            }
+        }
+
+        DecodeResult {
+            bits,
+            iterations: used,
+            converged,
+        }
+    }
+
     /// 38.212 5.4.2 速率匹配（无 limited buffer，`Ncb = N - 2Z`）。
     ///
     /// 输入是完整码字（含前 `2Z` 系统位）；先打孔，再按 `rv` 起点在循环缓冲

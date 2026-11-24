@@ -11,7 +11,11 @@ use wave_fec::qc::DecodeResult;
 #[cfg(target_arch = "x86_64")]
 mod nr_avx2;
 #[cfg(target_arch = "x86_64")]
+mod nr_i8;
+#[cfg(target_arch = "x86_64")]
 pub use nr_avx2::{NR_BATCH, NrAvx2Scratch, NrOutcome};
+#[cfg(target_arch = "x86_64")]
+pub use nr_i8::{NR_I8_BATCH, NrI8Outcome, NrI8Scratch};
 
 /// 后端标识：0 = 标量批解码，1 = AVX2。
 #[must_use]

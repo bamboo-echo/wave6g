@@ -71,6 +71,19 @@ int32_t wave_nr_batch_decode_f32(WaveNrBatch *handle,
                                  uint32_t iters,
                                  uint8_t *converged);
 
+/*
+ * 同句柄的 16 路 i8 解码。llr/out 长度 16 * N，按 b * N + v 排；
+ * converged 长度 16，可为 NULL。
+ *
+ * 注意：i8 输入必须按信道信噪比缩放（本仓仿真实测 8 倍）；直接把原始
+ * f32 LLR 四舍五入成 i8（幅度约 ±2）会因量化过粗而完全译不出来。
+ */
+int32_t wave_nr_batch_decode_i8(WaveNrBatch *handle,
+                                const int8_t *llr,
+                                uint8_t *out,
+                                uint32_t iters,
+                                uint8_t *converged);
+
 #ifdef __cplusplus
 }
 #endif

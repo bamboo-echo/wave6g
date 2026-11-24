@@ -18,7 +18,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use wave_fec::{BatchScratch, K, N, decode_f32, decode_i8, encode};
 use wave_simd::{Avx2Scratch, BATCH as AVX2_BATCH};
 #[cfg(target_arch = "x86_64")]
-use wave_simd::{NR_BATCH, NrAvx2Scratch};
+use wave_simd::{NR_BATCH, NR_I8_BATCH, NrAvx2Scratch, NrI8Scratch};
 
 /// 协议版本。
 pub const VERSION: u32 = 4;
@@ -273,6 +273,7 @@ pub unsafe extern "C" fn wave_batch_decode_i8(
 #[cfg(target_arch = "x86_64")]
 pub struct WaveNrBatch {
     scratch: NrAvx2Scratch,
+    i8_scratch: NrI8Scratch,
     n: usize,
     k: usize,
 }
@@ -292,8 +293,14 @@ pub extern "C" fn wave_nr_batch_new(bg: u32, z: u32) -> *mut WaveNrBatch {
         #[allow(clippy::cast_possible_truncation)]
         let z = z as usize;
         let scratch = NrAvx2Scratch::new(bg, z);
+        let i8_scratch = NrI8Scratch::new(bg, z);
         let (n, k) = (scratch.n(), scratch.k());
-        Box::into_raw(Box::new(WaveNrBatch { scratch, n, k }))
+        Box::into_raw(Box::new(WaveNrBatch {
+            scratch,
+            i8_scratch,
+            n,
+            k,
+        }))
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -381,6 +388,50 @@ pub unsafe extern "C" fn wave_nr_batch_decode_f32(
         if !converged.is_null() {
             for b in 0..NR_BATCH {
                 // SAFETY: 调用方保证 converged 至少 8 字节。
+                unsafe {
+                    *converged.add(b) = u8::from(outcome.converged[b]);
+                }
+            }
+        }
+        if !outcome.converged.iter().all(|&c| c) {
+            all = 0;
+        }
+        all
+    }))
+    .unwrap_or(-1)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wave_nr_batch_decode_i8(
+    handle: *mut WaveNrBatch,
+    llr: *const i8,
+    out: *mut u8,
+    iters: u32,
+    converged: *mut u8,
+) -> i32 {
+    if handle.is_null() || llr.is_null() || out.is_null() {
+        return -2;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: 调用方按契约保证句柄与缓冲区有效。
+        let (n, scratch) = unsafe { ((*handle).n, &mut (*handle).i8_scratch) };
+        let total = NR_I8_BATCH * n;
+        // SAFETY: `llr` 至少 total 个 i8。
+        let values = unsafe { std::slice::from_raw_parts(llr, total) };
+        let outcome = scratch.decode_i8_flat(values, iters as usize);
+        for b in 0..NR_I8_BATCH {
+            for v in 0..n {
+                // SAFETY: `out` 至少 total 字节。
+                unsafe {
+                    *out.add(b * n + v) = outcome.bits[v * NR_I8_BATCH + b];
+                }
+            }
+        }
+        let mut all = 1i32;
+        if !converged.is_null() {
+            for b in 0..NR_I8_BATCH {
+                // SAFETY: 调用方保证 converged 至少 16 字节。
                 unsafe {
                     *converged.add(b) = u8::from(outcome.converged[b]);
                 }
@@ -520,6 +571,32 @@ mod tests {
             for b in 0..NR_BATCH {
                 assert_eq!(converged[b], 1, "第 {b} 条未收敛");
                 assert_eq!(&out[b * n..b * n + k], &infos[b][..]);
+            }
+
+            let mut flat8 = vec![0i8; NR_I8_BATCH * n];
+            for b in 0..NR_I8_BATCH {
+                let info: Vec<u8> =
+                    (0..k).map(|i| u8::from((i * 7 + b * 3) % 5 < 2)).collect();
+                let cw = code.encode(&info);
+                for v in 0..n {
+                    flat8[b * n + v] = if cw[v] == 0 { 12 } else { -12 };
+                }
+            }
+            let mut out8 = vec![0u8; NR_I8_BATCH * n];
+            let mut conv8 = vec![0u8; NR_I8_BATCH];
+            let rc8 = wave_nr_batch_decode_i8(
+                handle,
+                flat8.as_ptr(),
+                out8.as_mut_ptr(),
+                20,
+                conv8.as_mut_ptr(),
+            );
+            assert_eq!(rc8, 1);
+            for b in 0..NR_I8_BATCH {
+                assert_eq!(conv8[b], 1, "i8 第 {b} 条未收敛");
+                let expect: Vec<u8> =
+                    (0..k).map(|i| u8::from((i * 7 + b * 3) % 5 < 2)).collect();
+                assert_eq!(&out8[b * n..b * n + k], &expect[..]);
             }
             wave_nr_batch_free(handle);
         }

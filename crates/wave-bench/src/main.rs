@@ -24,9 +24,11 @@ fn main() {
         "ldpc" => ldpc(),
         "nr" => nr(),
         "nrber" => nrber(),
+        "nrber_i8" => nrber_i8(),
         "polar" => polar(),
         "polarber" => polarber(),
         "nr_batch" => nr_batch(),
+        "nr_i8" => nr_i8(),
         "scratch" => scratch_ab(),
         "ftn" => ftn(),
         "all" => {
@@ -188,6 +190,67 @@ fn nrber() {
     }
 }
 
+fn nrber_i8() {
+    use wave_core::Rng;
+    use wave_fec::{BaseGraph, NrCode};
+
+    for (bg, z) in [(BaseGraph::Bg1, 384usize), (BaseGraph::Bg2, 384)] {
+        let code = NrCode::new(bg, z);
+        let zeros = vec![0u8; code.k()];
+        let cw = code.encode(&zeros);
+        assert!(code.syndrome_ok(&cw));
+        let rounds = 50usize;
+        for ebn0_db in [-1.0f64, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0] {
+            let rate = f64::from(code.rate());
+            let sigma = (1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0))).sqrt();
+            let mut rng = Rng::new(0x5eed_1234);
+            let mut e32 = 0usize;
+            let mut f32_fail = 0usize;
+            let mut e8 = 0usize;
+            let mut f8_fail = 0usize;
+            let mut iter8 = 0usize;
+            for _ in 0..rounds {
+                let llr: Vec<f32> = (0..code.n())
+                    .map(|_| {
+                        let y = 1.0 + sigma * rng.gaussian();
+                        (2.0 * y / (sigma * sigma)) as f32
+                    })
+                    .collect();
+                let out32 = code.decode_f32(&llr, 20);
+                e32 += out32.bits.iter().filter(|&&b| b != 0).count();
+                if !out32.converged {
+                    f32_fail += 1;
+                }
+
+                let llr8: Vec<i8> = llr
+                    .iter()
+                    .map(|&v| {
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            (v * 8.0).round().clamp(-127.0, 127.0) as i8
+                        }
+                    })
+                    .collect();
+                let out8 = code.decode_i8(&llr8, 20);
+                e8 += out8.bits.iter().filter(|&&b| b != 0).count();
+                if !out8.converged {
+                    f8_fail += 1;
+                }
+                iter8 += out8.iterations;
+            }
+            println!(
+                "nrber_i8,bg={bg:?},z={z},rate={rate:.3},ebn0_db={ebn0_db:.1},ber_f32={:.3e},fer_f32={:.3},ber_i8={:.3e},fer_i8={:.3},avg_iters_i8={:.1},bits={}",
+                e32 as f64 / (rounds * code.n()) as f64,
+                f32_fail as f64 / rounds as f64,
+                e8 as f64 / (rounds * code.n()) as f64,
+                f8_fail as f64 / rounds as f64,
+                iter8 as f64 / rounds as f64,
+                rounds * code.n()
+            );
+        }
+    }
+}
+
 fn polar() {
     use wave_fec::PolarCode;
 
@@ -320,6 +383,61 @@ fn nr_batch() {
             scalar.as_secs_f64() * 1e6 / scalar_rounds as f64,
             scalar.as_secs_f64() * 1e6 / (scalar_rounds * NR_BATCH) as f64,
             (scalar_rounds * NR_BATCH * code.n()) as f64 / scalar.as_secs_f64() / 1e6
+        );
+    }
+}
+
+fn nr_i8() {
+    use wave_fec::{BaseGraph, NrCode};
+    use wave_simd::{NrI8Scratch, NR_I8_BATCH};
+
+    for (bg, z) in [(BaseGraph::Bg1, 384usize), (BaseGraph::Bg2, 384)] {
+        let code = NrCode::new(bg, z);
+        let n = code.n();
+        let mut flat = vec![0i8; NR_I8_BATCH * n];
+        for b in 0..NR_I8_BATCH {
+            let payload: Vec<u8> = (0..code.k())
+                .map(|i| u8::from((i * 7 + b * 3) % 5 < 2))
+                .collect();
+            let cw = code.encode(&payload);
+            for v in 0..n {
+                flat[b * n + v] = if cw[v] == 0 { 12 } else { -12 };
+            }
+        }
+
+        let mut scratch = NrI8Scratch::new(bg, z);
+        let out = scratch.decode_i8_flat(&flat, 20);
+        for b in 0..NR_I8_BATCH {
+            let scalar = code.decode_i8(&flat[b * n..(b + 1) * n], 20);
+            assert_eq!(out.bits_of(b), scalar.bits, "批 {b} 与单路不一致");
+        }
+
+        let rounds = 50usize;
+        let start = Instant::now();
+        for _ in 0..rounds {
+            let _ = scratch.decode_i8_flat(&flat, 20);
+        }
+        let batch = start.elapsed();
+        println!(
+            "nr_i8,avx2,bg={bg:?},z={z},batch={NR_I8_BATCH},rounds={rounds},us_per_batch={:.1},us_per_cw={:.1},nbps={:.1}",
+            batch.as_secs_f64() * 1e6 / rounds as f64,
+            batch.as_secs_f64() * 1e6 / (rounds * NR_I8_BATCH) as f64,
+            (rounds * NR_I8_BATCH * n) as f64 / batch.as_secs_f64() / 1e6
+        );
+
+        let scalar_rounds = 5usize;
+        let start = Instant::now();
+        for _ in 0..scalar_rounds {
+            for b in 0..NR_I8_BATCH {
+                let _ = code.decode_i8(&flat[b * n..(b + 1) * n], 20);
+            }
+        }
+        let scalar = start.elapsed();
+        println!(
+            "nr_i8,scalar,bg={bg:?},z={z},rounds={scalar_rounds},us_per_batch={:.1},us_per_cw={:.1},nbps={:.1}",
+            scalar.as_secs_f64() * 1e6 / scalar_rounds as f64,
+            scalar.as_secs_f64() * 1e6 / (scalar_rounds * NR_I8_BATCH) as f64,
+            (scalar_rounds * NR_I8_BATCH * n) as f64 / scalar.as_secs_f64() / 1e6
         );
     }
 }

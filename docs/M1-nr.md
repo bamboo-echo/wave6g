@@ -119,10 +119,36 @@ size_t wave_nr_batch_k(const WaveNrBatch *handle);
 int32_t wave_nr_batch_decode_f32(WaveNrBatch *handle,
                                  const float *llr, uint8_t *out,
                                  uint32_t iters, uint8_t *converged);
+int32_t wave_nr_batch_decode_i8(WaveNrBatch *handle,
+                                const int8_t *llr, uint8_t *out,
+                                uint32_t iters, uint8_t *converged);
 ```
 
 `llr`/`out` 都是 `8 * N`，按 `b * N + v` 排；返回 1 整批收敛、0 有码字未收敛。
 DLL 已用 objdump 核对导出。`wave_hw.dll` 在 `F:\cargo-target-wave6g\release\`。
+
+### 16 路 i8
+
+8 路 f32 的墙钟主要花在 4 字节消息的读写上。改成 16 路：后验 i16、
+消息 i8、归一化 0.8 用 `pmulhrsw`（常数 26214，避免 i16 乘法溢出）。
+单路参考是 `NrCode::decode_i8`，与 AVX2 在 BG1 z=64 干净输入、BG2 z=32
+带噪输入上逐位一致；后验夹 ±2048、消息夹 ±127。
+
+| 基图 | Z | f32 8 路 | i8 16 路 | i8 相对 f32 |
+|---|---:|---:|---:|---:|
+| BG1 | 384 | 96.3 µs/cw，271 Mbps | 75.3 µs/cw，347 Mbps | 1.28× |
+| BG2 | 384 | 61.1 µs/cw，327 Mbps | 39.8 µs/cw，502 Mbps | 1.54× |
+
+相对各自的标量参考：i8 16 路是 BG1 5.3×、BG2 6.7×。一批 16 条的墙钟
+1.21 ms（BG1），仍慢于单条标量 i8 的 397 µs——批只降摊薄成本。
+单批内存约 2.0 MB 消息 + 102 KB 后验。原始读数
+`docs/results-m1-nr-i8.txt`。
+
+**量化是硬约束，不是可选项**：直接把 f32 LLR 四舍五入成 i8，1 dB 时
+LLR 幅度只有约 ±2，BG1 BER 仍为 1.9e-1（f32 已是 0）。按 8× 缩放并加
+0.8 归一化后，1 dB 两者同为 0；0.5 dB 上 BG2 的 i8 是 1.6e-4 /
+FER 2%，f32 是 0。读数 `docs/results-m1-nr-ber-i8.txt`。C ABI 只收
+已缩放好的 i8，缩放责任在调用方。
 
 ## 未做 / 边界
 
