@@ -9,4 +9,6 @@
 
 pub mod qc;
 
-pub use qc::{K, N, decode_f32, decode_i8, encode, rate, syndrome_ok};
+pub use qc::{
+    K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate, syndrome_ok,
+};

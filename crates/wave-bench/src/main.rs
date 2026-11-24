@@ -11,7 +11,9 @@
 use std::time::Instant;
 
 use wave_core::{Complex32, Rng, add_awgn};
-use wave_fec::{K, N, decode_f32, decode_i8, encode, rate, syndrome_ok};
+use wave_fec::{
+    K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate, syndrome_ok,
+};
 use wave_ftn::{AMP, FtnConfig, bit_errors, cancel_isi, correlate, modulate};
 
 fn main() {
@@ -71,10 +73,10 @@ fn ldpc() {
         }
     }
     let dec = start.elapsed();
+    let single_f32_mbps = (decode_rounds * N) as f64 / dec.as_secs_f64() / 1e6;
     println!(
-        "ldpc,decode_f32,codewords={decode_rounds},us_per_cw={:.2},mbps={:.2},converged={converged}",
-        dec.as_secs_f64() * 1e6 / decode_rounds as f64,
-        (decode_rounds * N) as f64 / dec.as_secs_f64() / 1e6
+        "ldpc,decode_f32,codewords={decode_rounds},us_per_cw={:.2},mbps={single_f32_mbps:.2},converged={converged}",
+        dec.as_secs_f64() * 1e6 / decode_rounds as f64
     );
 
     let start = Instant::now();
@@ -85,11 +87,49 @@ fn ldpc() {
         }
     }
     let dec = start.elapsed();
+    let single_i8_mbps = (decode_rounds * N) as f64 / dec.as_secs_f64() / 1e6;
     println!(
-        "ldpc,decode_i8,codewords={decode_rounds},us_per_cw={:.2},mbps={:.2},converged={converged}",
-        dec.as_secs_f64() * 1e6 / decode_rounds as f64,
-        (decode_rounds * N) as f64 / dec.as_secs_f64() / 1e6
+        "ldpc,decode_i8,codewords={decode_rounds},us_per_cw={:.2},mbps={single_i8_mbps:.2},converged={converged}",
+        dec.as_secs_f64() * 1e6 / decode_rounds as f64
     );
+
+    for batch in [8usize, 16] {
+        let llrs: Vec<Vec<f32>> = (0..batch).map(|_| clean_llr.clone()).collect();
+        let rounds = (decode_rounds / batch).max(1);
+        let start = Instant::now();
+        let mut total_converged = 0usize;
+        for _ in 0..rounds {
+            let results = decode_batch_f32(&llrs, 20);
+            total_converged += results.iter().filter(|r| r.converged).count();
+        }
+        let dec = start.elapsed();
+        let codewords = rounds * batch;
+        let mbps = (codewords * N) as f64 / dec.as_secs_f64() / 1e6;
+        println!(
+            "ldpc,decode_f32_batch{batch},codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},speedup={:.2},converged={total_converged}",
+            dec.as_secs_f64() * 1e6 / codewords as f64,
+            mbps / single_f32_mbps
+        );
+    }
+
+    for batch in [8usize, 16, 32] {
+        let llrs: Vec<Vec<i8>> = (0..batch).map(|_| clean_i8.clone()).collect();
+        let rounds = (decode_rounds / batch).max(1);
+        let start = Instant::now();
+        let mut total_converged = 0usize;
+        for _ in 0..rounds {
+            let results = decode_batch_i8(&llrs, 20);
+            total_converged += results.iter().filter(|r| r.converged).count();
+        }
+        let dec = start.elapsed();
+        let codewords = rounds * batch;
+        let mbps = (codewords * N) as f64 / dec.as_secs_f64() / 1e6;
+        println!(
+            "ldpc,decode_i8_batch{batch},codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},speedup={:.2},converged={total_converged}",
+            dec.as_secs_f64() * 1e6 / codewords as f64,
+            mbps / single_i8_mbps
+        );
+    }
 
     println!("ldpc,snr_ebn0_db,ber,fer,codewords");
     for db in [2.0f32, 3.0, 4.0, 5.0] {

@@ -253,6 +253,245 @@ pub fn decode_i8(llr: &[i8], iters: usize) -> DecodeResult {
     }
 }
 
+/// 批量浮点解码：`B` 条码字并排，后验按"变量 × 批"、消息按"边 × 批"交错存放。
+///
+/// 这样内层循环沿批维连续，编译器能直接向量化；同时一批码字共享同一份
+/// 校验矩阵遍历，分支预测与缓存复用都比逐条解码好。
+///
+/// # Panics
+///
+/// 批为空、或任一条 LLR 长度不是 `N` 时 panic。
+#[must_use]
+pub fn decode_batch_f32(llrs: &[Vec<f32>], iters: usize) -> Vec<DecodeResult> {
+    assert!(!llrs.is_empty(), "批不能为空");
+    let batch = llrs.len();
+    for llr in llrs {
+        assert_eq!(llr.len(), N);
+    }
+    let rows = rows();
+
+    let mut post = vec![0.0f32; N * batch];
+    for (b, llr) in llrs.iter().enumerate() {
+        for v in 0..N {
+            post[v * batch + b] = llr[v];
+        }
+    }
+    let mut msgs: Vec<Vec<f32>> = rows
+        .iter()
+        .map(|row| vec![0.0f32; row.len() * batch])
+        .collect();
+    let mut bits = vec![0u8; N * batch];
+    let mut converged = vec![false; batch];
+    let mut used = iters;
+
+    let mut min1 = vec![f32::INFINITY; batch];
+    let mut min2 = vec![f32::INFINITY; batch];
+    let mut idx1 = vec![0usize; batch];
+    let mut negatives = vec![0usize; batch];
+    let mut sign_all = vec![1.0f32; batch];
+
+    for it in 0..iters {
+        for (r, row) in rows.iter().enumerate() {
+            for value in &mut min1 {
+                *value = f32::INFINITY;
+            }
+            for value in &mut min2 {
+                *value = f32::INFINITY;
+            }
+            for value in &mut idx1 {
+                *value = 0;
+            }
+            for value in &mut negatives {
+                *value = 0;
+            }
+
+            {
+                let mrow = &msgs[r];
+                for (e, &v) in row.iter().enumerate() {
+                    for b in 0..batch {
+                        let ext = post[v * batch + b] - mrow[e * batch + b];
+                        if ext < 0.0 {
+                            negatives[b] += 1;
+                        }
+                        let mag = ext.abs();
+                        if mag < min1[b] {
+                            min2[b] = min1[b];
+                            min1[b] = mag;
+                            idx1[b] = e;
+                        } else if mag < min2[b] {
+                            min2[b] = mag;
+                        }
+                    }
+                }
+            }
+
+            for b in 0..batch {
+                sign_all[b] = if negatives[b] % 2 == 1 { -1.0 } else { 1.0 };
+            }
+
+            let mrow = &mut msgs[r];
+            for (e, &v) in row.iter().enumerate() {
+                for b in 0..batch {
+                    let old = mrow[e * batch + b];
+                    let ext = post[v * batch + b] - old;
+                    let sign_ext = if ext < 0.0 { -1.0 } else { 1.0 };
+                    let mag = if idx1[b] == e { min2[b] } else { min1[b] };
+                    let new = ALPHA * sign_all[b] * sign_ext * mag;
+                    post[v * batch + b] += new - old;
+                    mrow[e * batch + b] = new;
+                }
+            }
+        }
+
+        let mut all_done = true;
+        for b in 0..batch {
+            if converged[b] {
+                continue;
+            }
+            for v in 0..N {
+                bits[b * N + v] = u8::from(post[v * batch + b] < 0.0);
+            }
+            if syndrome_ok(&bits[b * N..(b + 1) * N]) {
+                converged[b] = true;
+            } else {
+                all_done = false;
+            }
+        }
+        if all_done {
+            used = it + 1;
+            break;
+        }
+    }
+
+    (0..batch)
+        .map(|b| DecodeResult {
+            bits: bits[b * N..(b + 1) * N].to_vec(),
+            iterations: used,
+            converged: converged[b],
+        })
+        .collect()
+}
+
+/// 批量定点解码：i8 消息、i16 后验，布局与浮点批处理相同。
+///
+/// # Panics
+///
+/// 批为空、或任一条 LLR 长度不是 `N` 时 panic。
+#[must_use]
+pub fn decode_batch_i8(llrs: &[Vec<i8>], iters: usize) -> Vec<DecodeResult> {
+    assert!(!llrs.is_empty(), "批不能为空");
+    let batch = llrs.len();
+    for llr in llrs {
+        assert_eq!(llr.len(), N);
+    }
+    let rows = rows();
+
+    let mut post = vec![0i16; N * batch];
+    for (b, llr) in llrs.iter().enumerate() {
+        for v in 0..N {
+            post[v * batch + b] = i16::from(llr[v]);
+        }
+    }
+    let mut msgs: Vec<Vec<i8>> = rows
+        .iter()
+        .map(|row| vec![0i8; row.len() * batch])
+        .collect();
+    let mut bits = vec![0u8; N * batch];
+    let mut converged = vec![false; batch];
+    let mut used = iters;
+
+    let mut min1 = vec![i16::MAX; batch];
+    let mut min2 = vec![i16::MAX; batch];
+    let mut idx1 = vec![0usize; batch];
+    let mut negatives = vec![0usize; batch];
+    let mut sign_all = vec![1i16; batch];
+
+    for it in 0..iters {
+        for (r, row) in rows.iter().enumerate() {
+            for value in &mut min1 {
+                *value = i16::MAX;
+            }
+            for value in &mut min2 {
+                *value = i16::MAX;
+            }
+            for value in &mut idx1 {
+                *value = 0;
+            }
+            for value in &mut negatives {
+                *value = 0;
+            }
+
+            {
+                let mrow = &msgs[r];
+                for (e, &v) in row.iter().enumerate() {
+                    for b in 0..batch {
+                        let ext = post[v * batch + b] - i16::from(mrow[e * batch + b]);
+                        if ext < 0 {
+                            negatives[b] += 1;
+                        }
+                        let mag = ext.abs();
+                        if mag < min1[b] {
+                            min2[b] = min1[b];
+                            min1[b] = mag;
+                            idx1[b] = e;
+                        } else if mag < min2[b] {
+                            min2[b] = mag;
+                        }
+                    }
+                }
+            }
+
+            for b in 0..batch {
+                sign_all[b] = if negatives[b] % 2 == 1 { -1 } else { 1 };
+            }
+
+            let mrow = &mut msgs[r];
+            for (e, &v) in row.iter().enumerate() {
+                for b in 0..batch {
+                    let old = mrow[e * batch + b];
+                    let ext = post[v * batch + b] - i16::from(old);
+                    let sign_ext = if ext < 0 { -1i16 } else { 1 };
+                    let mag = if idx1[b] == e { min2[b] } else { min1[b] };
+                    let signed = (sign_all[b] * sign_ext * mag).clamp(-127, 127);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let new = signed as i8;
+                    post[v * batch + b] =
+                        (post[v * batch + b] + i16::from(new) - i16::from(old))
+                            .clamp(-2048, 2048);
+                    mrow[e * batch + b] = new;
+                }
+            }
+        }
+
+        let mut all_done = true;
+        for b in 0..batch {
+            if converged[b] {
+                continue;
+            }
+            for v in 0..N {
+                bits[b * N + v] = u8::from(post[v * batch + b] < 0);
+            }
+            if syndrome_ok(&bits[b * N..(b + 1) * N]) {
+                converged[b] = true;
+            } else {
+                all_done = false;
+            }
+        }
+        if all_done {
+            used = it + 1;
+            break;
+        }
+    }
+
+    (0..batch)
+        .map(|b| DecodeResult {
+            bits: bits[b * N..(b + 1) * N].to_vec(),
+            iterations: used,
+            converged: converged[b],
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +520,49 @@ mod tests {
                 2.0 * sample.re / (sigma * sigma)
             })
             .collect()
+    }
+
+    #[test]
+    fn batch_matches_single_bit_exact() {
+        let mut rng = Rng::new(15);
+        let batch = 8usize;
+        let mut words = Vec::with_capacity(batch);
+        let mut llrs_i8 = Vec::with_capacity(batch);
+        for _ in 0..batch {
+            let u = random_bits(K, &mut rng);
+            let cw = encode(&u);
+            words.push((u, cw.clone()));
+            llrs_i8.push(
+                cw.iter()
+                    .map(|&bit| if bit == 0 { 12 } else { -12 })
+                    .collect::<Vec<i8>>(),
+            );
+        }
+
+        let batched = decode_batch_i8(&llrs_i8, 20);
+        for (b, (u, _)) in words.iter().enumerate() {
+            let single = decode_i8(&llrs_i8[b], 20);
+            assert_eq!(batched[b].bits, single.bits, "第 {b} 条与单路解码不一致");
+            assert_eq!(&batched[b].bits[..K], &u[..]);
+        }
+    }
+
+    #[test]
+    fn batch_f32_matches_single_on_noise() {
+        let mut rng = Rng::new(16);
+        let batch = 6usize;
+        let sigma = 0.2f32;
+        let mut llrs = Vec::with_capacity(batch);
+        for _ in 0..batch {
+            let u = random_bits(K, &mut rng);
+            let cw = encode(&u);
+            llrs.push(bpsk_llr(&cw, sigma, &mut rng));
+        }
+        let batched = decode_batch_f32(&llrs, 30);
+        for b in 0..batch {
+            let single = decode_f32(&llrs[b], 30);
+            assert_eq!(batched[b].bits, single.bits, "第 {b} 条浮点批解码不一致");
+        }
     }
 
     #[test]

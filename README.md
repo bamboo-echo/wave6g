@@ -8,7 +8,7 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC（Z=32、4×8 块、码率 1/2）编码 + 分层归一化 min-sum；f32 与 i8 两条路径 | 4 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC（Z=32、4×8 块、码率 1/2）编码 + 分层归一化 min-sum；f32 与 i8 两条路径，支持 8/16/32 路批解码 | 6 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-hw` | C ABI（定长、无分配、无异常穿越）+ i8 定点路径 | 2 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
@@ -25,6 +25,10 @@ encode      0.39 µs/cw   648.4 Mbps
 decode f32  4.81 µs/cw    53.2 Mbps
 decode i8   4.78 µs/cw    53.5 Mbps
 ```
+
+M1-a 批处理（3 次取中位）：f32 batch8 116.2 Mbps（1.94×）、i8 batch16 104.0 Mbps（1.83×）。
+批不是越大越好：f32 batch16 掉到 82.6，i8 batch32 读数不稳；`target-cpu=native` 无收益。
+详见 `docs/M1-batch.md`。这是**批处理 + 编译器自动向量化**，还不是手写 SIMD。
 
 | Eb/N0 | BER | FER（40 码字） |
 |---:|---:|---:|
@@ -61,6 +65,6 @@ cargo run --release -p wave-bench -- all
 1. **先标准、后新候选**：5G NR 有官方向量可对拍，FTN 没有；先用 LDPC 把
    "编码满足校验、解码收敛、BER 单调"钉死，再谈新波形。
 2. **解码器按 batch 设计**：单码字 min-sum 全是 `min1/min2` 分支，喂不满 SIMD；
-   下一版把 8/16 路码字并排，才是"可硬件加速"的真实前提。
+   M1-a 已把 8/16 路码字并排（约 1.8–1.9×），下一步才是手写 AVX2 内核。
 3. **C ABI 只承诺形状**：定长、无分配、i8 LLR、无 panic 穿边界；不承诺板卡读数。
 4. **三值不硬塞**：K3 只在判决/擦除层有意义，主链路仍是 GF(2)，否则失去可比性。
