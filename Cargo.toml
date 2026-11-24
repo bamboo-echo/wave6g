@@ -4,6 +4,7 @@ members = [
     "crates/wave-core",
     "crates/wave-fec",
     "crates/wave-ftn",
+    "crates/wave-ofdm",
     "crates/wave-hw",
     "crates/wave-simd",
     "crates/wave-bench",
@@ -19,6 +20,7 @@ license = "MIT OR Apache-2.0"
 wave-core = { path = "crates/wave-core" }
 wave-fec = { path = "crates/wave-fec" }
 wave-ftn = { path = "crates/wave-ftn" }
+wave-ofdm = { path = "crates/wave-ofdm" }
 wave-simd = { path = "crates/wave-simd" }
 
 [profile.release]

@@ -1,0 +1,9 @@
+[package]
+name = "wave-ofdm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+wave-core.workspace = true

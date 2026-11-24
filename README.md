@@ -10,13 +10,14 @@
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
 | `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配）；另含 38.212 Polar（可靠性选位、编码、SC、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 21 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
+| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射与 max-log 软解映射 | 6 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 5 测试 |
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 8 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
 **没有做**：LDPC 速率匹配的 limited buffer / filler、码块分段、Polar 的 SCL/CA-SCL
-与 CRC/PC 位、OFDM/OTFS、GPU 内核、真实 FPGA 比特流。见
-`docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md` 的"未做"。
+与 CRC/PC 位、OFDM 的导频/信道估计/同步/均衡、OTFS、GPU 内核、真实 FPGA 比特流。
+见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"。
 
 ## 读数（同机，release）
 
@@ -82,6 +83,14 @@ FTN（QPSK、rRC β=0.3、512 符号 ×10 次）：
 τ=0.8 比 Nyquist 多 25% 符号率，BER 代价约 0.3–0.6 dB；τ=0.7 出现错误平台，
 这套三级判决消除到不了，需要 MLSE/BCJR 或更强检测。**这是负结果，不粉饰。**
 
+CP-OFDM（FFT 64、CP 16、63 个数据子载波），无编码 QPSK 在 2/4/6 dB 与
+`Q(sqrt(2Eb/N0))` 一致（3.9e-2 / 1.2e-2 / 2.4e-3）；16QAM 10 dB 为 2.0e-3，
+64QAM 10 dB 仍有 2.7e-2（max-log 的损失，且样本只有 1.9 万 bit）。
+自造 LDPC（rate 1/2）+ QPSK + OFDM 的编码链路在 2/3/4 dB 的 BER 是
+6.4e-3 / 4.7e-4 / 3.9e-5；5 dB 反弹到 7.8e-5，是 200 码字的统计波动或错误平台，
+不据此画瀑布。**没有导频、信道估计、均衡和同步，只有 AWGN。** 详见
+`docs/M1-ofdm.md`。
+
 ## 跑
 
 ```powershell
@@ -101,5 +110,5 @@ cargo run --release -p wave-bench -- all
    "编码满足校验、解码收敛、BER 单调"钉死，再谈新波形。
 2. **解码器按 batch 设计**：单码字 min-sum 全是 `min1/min2` 分支，喂不满 SIMD；
    M1-a 已有标量批（1.8–1.9×）与 AVX2 16 路（6.5–8.1×）两条路，按延迟/吞吐选。
-3. **C ABI 只承诺形状**：定长、不承诺板卡读数；自造码走 i8，38.212 NR 批走 f32；无 panic 穿边界。
+3. **C ABI 只承诺形状**：定长、不承诺板卡读数；自造码走 i8，38.212 NR 批走 f32/i8；无 panic 穿边界。
 4. **三值不硬塞**：K3 只在判决/擦除层有意义，主链路仍是 GF(2)，否则失去可比性。

@@ -30,6 +30,7 @@ fn main() {
         "nr_batch" => nr_batch(),
         "nr_i8" => nr_i8(),
         "scratch" => scratch_ab(),
+        "ofdm" => ofdm(),
         "ftn" => ftn(),
         "all" => {
             ldpc();
@@ -438,6 +439,97 @@ fn nr_i8() {
             scalar.as_secs_f64() * 1e6 / scalar_rounds as f64,
             scalar.as_secs_f64() * 1e6 / (scalar_rounds * NR_I8_BATCH) as f64,
             (scalar_rounds * NR_I8_BATCH * n) as f64 / scalar.as_secs_f64() / 1e6
+        );
+    }
+}
+
+fn ofdm() {
+    use wave_core::Rng;
+    use wave_ofdm::{Modulation, Ofdm, demap_llr, map_bits};
+
+    let ofdm = Ofdm::new(64, 16);
+    let bins = ofdm.bins().len();
+    let mut rng = Rng::new(0x0fde_1234);
+    let mut state = 0x9e37_79b9u32;
+
+    for m in [Modulation::Qpsk, Modulation::Qam16, Modulation::Qam64] {
+        let bps = m.bits_per_symbol();
+        for ebn0_db in [2.0f64, 4.0, 6.0, 8.0, 10.0] {
+            let ebn0 = 10f64.powf(ebn0_db / 10.0);
+            let sigma2 = (1.0 / (bps as f64 * ebn0)) as f32;
+            let sigma = (sigma2 / 2.0).sqrt();
+            let frames = 50usize;
+            let bits_per_frame = bps * bins;
+            let mut errors = 0usize;
+            for _ in 0..frames {
+                let bits: Vec<u8> = (0..bits_per_frame)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        u8::from((state >> 31) & 1 == 1)
+                    })
+                    .collect();
+                let symbols = map_bits(&bits, m);
+                let mut time = ofdm.modulate(&symbols);
+                add_awgn(&mut time, sigma, &mut rng);
+                let back = ofdm.demodulate(&time);
+                let llr = demap_llr(&back, sigma2, m);
+                errors += bits
+                    .iter()
+                    .zip(&llr)
+                    .filter(|&(b, l)| (*b == 0) != (*l >= 0.0))
+                    .count();
+            }
+            println!(
+                "ofdm_uncoded,mod={m:?},fft={},cp={},bins={bins},ebn0_db={ebn0_db:.0},ber={:.3e},bits={}",
+                ofdm.n(),
+                ofdm.cp(),
+                errors as f64 / (frames * bits_per_frame) as f64,
+                frames * bits_per_frame
+            );
+        }
+    }
+
+    // 编码链路：自造 4×8 LDPC（K=128,N=256） + QPSK + 一个 256 点 OFDM 符号。
+    let code_ofdm = Ofdm::with_bins(256, 64, (1..=128).collect());
+    for ebn0_db in [2.0f64, 3.0, 4.0, 5.0] {
+        let ebn0 = 10f64.powf(ebn0_db / 10.0);
+        // 码率 1/2、QPSK：Es = R * bits_per_symbol * Eb = Eb，所以 Es/N0 = Eb/N0。
+        let sigma2 = (1.0 / ebn0) as f32;
+        let sigma = (sigma2 / 2.0).sqrt();
+        let codewords = 200usize;
+        let mut errors = 0usize;
+        let mut failed = 0usize;
+        for _ in 0..codewords {
+            let info: Vec<u8> = (0..K)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    u8::from((state >> 31) & 1 == 1)
+                })
+                .collect();
+            let cw = encode(&info);
+            let symbols = map_bits(&cw, Modulation::Qpsk);
+            let mut time = code_ofdm.modulate(&symbols);
+            add_awgn(&mut time, sigma, &mut rng);
+            let back = code_ofdm.demodulate(&time);
+            let llr = demap_llr(&back, sigma2, Modulation::Qpsk);
+            let out = decode_f32(&llr, 20);
+            errors += out.bits[..K]
+                .iter()
+                .zip(&info)
+                .filter(|(a, b)| a != b)
+                .count();
+            if out.bits[..K] != info[..] {
+                failed += 1;
+            }
+        }
+        println!(
+            "ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db={ebn0_db:.0},ber={:.3e},fer={:.3},codewords={codewords}",
+            errors as f64 / (codewords * K) as f64,
+            failed as f64 / codewords as f64
         );
     }
 }
