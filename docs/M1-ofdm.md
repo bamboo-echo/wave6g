@@ -52,6 +52,12 @@ AWGN 差约 1.5 dB。这是 ZF 的已知代价，MMSE 会好一些，见下一�
    16 样本的静态信道是精确的，不是两点线性插值；
 3. 用符号间残差估计复噪声方差 `σ²`，做 `conj(H)/(|H|²+σ²)` MMSE 均衡。
 
+数值证据：`reference_pilot_estimate_matches_independent_numpy` 用独立 NumPy
+直接算静态两径 CFR（delay 0/3 与 0/10），构造无噪频域网格，再与 Rust 的数据
+子载波频响逐点比较，最大误差 < 2e-5。py3gpp 没有通用 comb 导频接口
+（`nrChannelEstimate` 是 DMRS 形状），所以这条是**独立数值参考**，不是 py3gpp
+对拍；它证明插值对 `delay < n/spacing = 16` 的静态信道没有模型误差。
+
 两径（delay 0/3）读数，400 帧、每帧 4 符号，原始
 `docs/results-m1-ofdm-pilot.txt`：
 

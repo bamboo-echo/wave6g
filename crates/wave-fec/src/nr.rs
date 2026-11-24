@@ -577,7 +577,7 @@ impl NrCode {
 
     /// 带 filler 跳过与 limited buffer 的速率匹配。
     ///
-    /// `filler` 是码字最前面已知为 0 的 filler 位数（来自码块分段）；
+    /// `filler` 是码块**末尾**已知为 0 的 filler 位数（来自码块分段）；
     /// `ncb` 是循环缓冲可用长度，调用方按 38.212 的 `Ncb` 传入，上限
     /// `N-2Z`。选取时跳过 filler 和超出 `ncb` 的位置。
     ///
@@ -650,7 +650,8 @@ impl NrCode {
         for (&index, &value) in indices.iter().zip(&selected) {
             full[index] += value;
         }
-        for value in full.iter_mut().take(filler) {
+        let filler_start = self.k - filler;
+        for value in full.iter_mut().take(self.k).skip(filler_start) {
             *value = 1.0e6;
         }
         full
@@ -665,17 +666,25 @@ impl NrCode {
         ncb: usize,
     ) -> Vec<usize> {
         let start = 2 * self.z;
-        let k0 = match self.bg {
-            BaseGraph::Bg1 => [0, 17, 33, 56][rv] * self.z,
-            BaseGraph::Bg2 => [0, 13, 25, 43][rv] * self.z,
-        } % ncb;
-        let eligible = (start..start + ncb).filter(|&i| i >= filler).count();
+        let filler_start = self.k - filler;
+        let n = self.n - start;
+        let offset = match self.bg {
+            BaseGraph::Bg1 => [0, 17, 33, 56][rv],
+            BaseGraph::Bg2 => [0, 13, 25, 43][rv],
+        };
+        // 38.212 表 5.4.2.1-2：k0 = floor(offset * Ncb / N) * Z。
+        // N 是打孔后的码字长度（BG1 66Z、BG2 50Z），不是完整码字 N。
+        let k0 = (offset * ncb / n) * self.z;
+        // 系统位区间 [0,K)：filler 在末尾；校验位区间 [K,N) 都可传。
+        let eligible = (start..start + ncb)
+            .filter(|&i| i < filler_start || i >= self.k)
+            .count();
         assert!(eligible > 0, "缓冲里没有可传比特（filler 占满 Ncb）");
         let mut out = Vec::with_capacity(out_len);
         let mut step = 0usize;
         while out.len() < out_len {
             let index = (k0 + step) % ncb + start;
-            if index >= filler {
+            if index < filler_start || index >= self.k {
                 out.push(index);
             }
             step += 1;
@@ -902,6 +911,71 @@ mod tests {
                 diffs.iter().take(8).map(|&i| ours[i]).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn reference_bg2_small_kb_bit_exact() {
+        // py3gpp 0.6.0 的 nrLDPCEncode 对 Kb<10 直接维度报错（Zc 固定按 K/10
+        // 算）；这里用 Sionna bg2.csv 建 H 后做通用 GF(2) 消元，属于独立编码
+        // 路径，不是 py3gpp 编码器输出。生成脚本见 tools/gen_p1_vectors.py。
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/nr/vectors/bg2_kb_small.txt"
+        ));
+        let mut lines = text.lines();
+        let mut cases = 0usize;
+        while let Some(header) = lines.next() {
+            let Some(rest) = header.strip_prefix("case ") else {
+                continue;
+            };
+            let mut z = 0usize;
+            let mut kb = 0usize;
+            let mut expected_k = 0usize;
+            let mut expected_n = 0usize;
+            for kv in rest.split(' ') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                let v: usize = v.parse().unwrap();
+                match k {
+                    "z" => z = v,
+                    "kb" => kb = v,
+                    "K" => expected_k = v,
+                    "N" => expected_n = v,
+                    _ => {}
+                }
+            }
+            let info: Vec<u8> = lines
+                .next()
+                .expect("缺 info 行")
+                .strip_prefix("info=")
+                .expect("info 行格式")
+                .bytes()
+                .map(|b| u8::from(b == b'1'))
+                .collect();
+            let cw: Vec<u8> = lines
+                .next()
+                .expect("缺 cw 行")
+                .strip_prefix("cw=")
+                .expect("cw 行格式")
+                .bytes()
+                .map(|b| u8::from(b == b'1'))
+                .collect();
+            let code = NrCode::new_with_kb(BaseGraph::Bg2, z, kb);
+            assert_eq!(code.k(), expected_k, "Kb={kb} z={z} K 不匹配");
+            assert_eq!(code.n(), expected_n, "Kb={kb} z={z} N 不匹配");
+            assert_eq!(info.len(), code.k());
+            let ours = code.encode(&info);
+            let diffs: Vec<usize> = (0..cw.len()).filter(|&i| ours[i] != cw[i]).collect();
+            assert!(
+                diffs.is_empty(),
+                "BG2 Kb={kb} z={z}: {} 位不一致，前几个 {:?}",
+                diffs.len(),
+                &diffs[..diffs.len().min(8)]
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 3, "小 Kb 向量条数不对");
     }
 
     #[test]

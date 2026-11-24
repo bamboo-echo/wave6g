@@ -47,18 +47,44 @@
   QPSK/16QAM/64QAM）与 py3gpp 逐位一致。
 - `select_lifting_picks_minimum`：按 `Kb·Z >= k` 选最小 Z。
 
+### P1 新增向量（Kb=6/8/9、分段、filler、Ncb 边界）
+
+生成脚本 `tools/gen_p1_vectors.py`；向量在 `data/nr/vectors/`。
+
+- `reference_bg2_small_kb_bit_exact`：BG2 `Kb=6/8/9`、`Z=18/40/72` 三组，
+  `K=108/320/648`，与参考逐位一致。**参考不是 py3gpp 编码器**：py3gpp 0.6.0
+  的 `nrLDPCEncode` 固定按 `Zc=K/10` 建矩阵，`Kb<10` 时 `4×KbZ` 子矩阵乘
+  长度 `K` 向量直接报 matmul 维度错（已实测 108/320/648 三组都失败）。这里
+  用 Sionna `bg2.csv` 的基图 + 通用 GF(2) 高斯消元求校验位，并回代验证
+  `H·c=0`；是独立编码路径，但不是第三方库编码器输出，证据等级按此标注。
+- `reference_segmentation_bit_exact`：py3gpp
+  `nrCodeBlockSegmentLDPC` 四组（BG1 500/9000、BG2 1200/9001），逐位比较
+  载荷、零填充、CRC24B 和末尾 filler 位置。BG2 9001 专门覆盖最后一段
+  少 2 位、先补 0 再算 CRC 的情况。
+- `reference_filler_rate_match_bit_exact`：py3gpp 分段→编码→
+  `nrRateMatchLDPC` 三条（BG1 500 E=2000、BG1 9000 两段 E=12000、
+  BG2 1000 rv=1 E=2080），逐位一致。py3gpp 没有显式 `Ncb`，这里按
+  `Ncb=N-2Z` 对拍；它验证的是 **filler 跳过 + Qm 交织 + 多段 E 分配**，
+  **不验证显式 limited buffer `Ncb` 截断**。
+- `reference_explicit_ncb_rate_match`：三条 `Ncb<N` 向量（BG1 `Ncb=1000/1200`、
+  BG2 `Ncb=3000`，rv=1/2/3）。码字来自 py3gpp；`k0` 缩放、filler 跳位、
+  重复和 Qm 交织由独立 Python 循环缓冲模型生成。py3gpp 的
+  `nrRateMatchLDPC` 没有 `Ncb` 参数，所以这条只对拍选择逻辑，不冒充
+  py3gpp 原生输出。
+
 ## 速率匹配（38.212 5.4.2）
 
 `NrCode::rate_match(cw_full, E, rv, Qm)`：
 
 1. 打孔前 `2Z` 系统位，得到长度 `N-2Z` 的循环缓冲。
-2. 按 `rv` 起点 `k0` 循环取 `E` 位；`k0` 为
-   BG1 `{0,17,33,56}Z`、BG2 `{0,13,25,43}Z`。
+2. 按 `rv` 起点 `k0` 循环取 `E` 位；`k0 = floor(offset·Ncb/N)·Z`，BG1
+   `offset={0,17,33,56}`、BG2 `{0,13,25,43}`，`N=N-2Z` 是打孔后长度。
+   `Ncb<N` 时起点会随缓冲长度缩放，不能再用固定的 `offset·Z`。
 3. 按 `Qm` 做 bit interleaving（38.212 5.4.2.2）。
 
 当前实现 `rate_match_limited(cw, filler, E, rv, Qm, Ncb)`：
 
-- `filler` 是码块最前面已知为 0 的位数；选取循环缓冲时跳过这些位置。
+- `filler` 是码块**末尾**已知为 0 的位数；选取循环缓冲时跳过这些位置。
 - `Ncb` 由调用方显式给出（≤ `N-2Z`），超出 `Ncb` 的位置不传。
 - 旧接口 `rate_match(...)` 等价于 `filler=0, Ncb=N-2Z`，已有对拍向量不变。
 
@@ -90,11 +116,13 @@ E0 是第一段的 E；解码 Mbps 按 TB 信息位算，含 20 轮上限。
 
 - `Kcb`：BG1 `22×384=8448`，BG2 `10×384=3840`。
 - `B <= Kcb`：`C=1`、`K=B`，**不额外加 CRC24B**。
-- `B > Kcb`：`C=ceil(B/(Kcb-24))`、`K=ceil(B/C)+24`，每段加 CRC24B。
-- `Kb`：BG1 固定 22；BG2 按 `K` 取 `6 (<192) / 8 (192–560) / 9 (560–640) / 10 (>640)`。
+- `B > Kcb`：`C=ceil(B/(Kcb-24))`、`K'=ceil(B/C)+24`，每段加 CRC24B；
+  最后一段不足 `ceil(B/C)` 的数据位补 0 后再算 CRC24B，重组时按 `B` 截掉。
+- `Kb`：BG1 固定 22；BG2 按 **`B`** 取 `6 (<192) / 8 (192–560) / 9 (560–640) / 10 (>640)`。
   `Kb` 小于 10 时删掉系统列 `Kb..9`，校验列整体左移，这是截断而不是补零。
-- 按 `K` 选 lifting `Z`，每段信息位补到 `Kb×Z`；布局是
-  `[filler 0][payload][CRC24B]`，filler 在前。
+- `K=Kb×Z`；`K'=K-F`。按 `K'` 选 lifting `Z`，布局是
+  `[payload][CRC24B][filler]`，filler 在**末尾**（38.212 5.2.2：
+  `c_rk=<NULL>, k=K'..K-1`）。
 - 解码要求每段 LDPC **收敛**且 CRC24B 通过，再拼回传输块；不收敛直接拒绝。
   这是必要的：全零帧的 CRC24B 余数也是 0，单看 CRC 会假通过。
 

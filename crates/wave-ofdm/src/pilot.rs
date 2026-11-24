@@ -497,6 +497,94 @@ mod tests {
     }
 
     #[test]
+    fn reference_pilot_estimate_matches_independent_numpy() {
+        // 独立 NumPy 参考：直接算静态多径 CFR，构造无噪频域网格，再存数据
+        // 子载波上的期望频响。py3gpp 没有通用 comb 导频接口，所以这条不是
+        // py3gpp 对拍，而是独立数值参考 + 已知信道真值。
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/ofdm/vectors/pilot_estimate.txt"
+        ));
+        let mut lines = text.lines();
+        let mut cases = 0usize;
+        while let Some(header) = lines.next() {
+            let Some(rest) = header.strip_prefix("case ") else {
+                continue;
+            };
+            let mut n = 0usize;
+            let mut cp = 0usize;
+            let mut spacing = 0usize;
+            let mut symbols = 0usize;
+            let mut tap_count = 0usize;
+            for kv in rest.split(' ') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                let v: usize = v.parse().unwrap();
+                match k {
+                    "n" => n = v,
+                    "cp" => cp = v,
+                    "spacing" => spacing = v,
+                    "symbols" => symbols = v,
+                    "taps" => tap_count = v,
+                    _ => {}
+                }
+            }
+            let mut taps = Vec::with_capacity(tap_count);
+            for _ in 0..tap_count {
+                let line = lines.next().expect("缺 tap 行");
+                let values = line.strip_prefix("tap=").expect("tap 行格式");
+                let mut fields = values.split(',');
+                let delay: usize = fields.next().unwrap().parse().unwrap();
+                let re: f32 = fields.next().unwrap().parse().unwrap();
+                let im: f32 = fields.next().unwrap().parse().unwrap();
+                taps.push(Tap {
+                    delay,
+                    gain: Complex32::new(re, im),
+                });
+            }
+            let grid: Vec<Complex32> = lines
+                .next()
+                .expect("缺 grid 行")
+                .strip_prefix("grid=")
+                .expect("grid 行格式")
+                .split(';')
+                .map(|pair| {
+                    let (re, im) = pair.split_once(',').unwrap();
+                    Complex32::new(re.parse().unwrap(), im.parse().unwrap())
+                })
+                .collect();
+            let expected: Vec<Complex32> = lines
+                .next()
+                .expect("缺 h 行")
+                .strip_prefix("h=")
+                .expect("h 行格式")
+                .split(';')
+                .map(|pair| {
+                    let (re, im) = pair.split_once(',').unwrap();
+                    Complex32::new(re.parse().unwrap(), im.parse().unwrap())
+                })
+                .collect();
+            let frame = CombPilots::new(n, cp, spacing, symbols);
+            assert_eq!(grid.len(), n - 1);
+            assert_eq!(expected.len(), frame.data_bins().len());
+            let grids = vec![grid; symbols];
+            let estimate = frame.estimate(&grids);
+            assert!(estimate.noise_var < 1e-7, "无噪输入不该有噪声估计");
+            for (i, (got, want)) in estimate.h.iter().zip(&expected).enumerate() {
+                assert!(
+                    (got.re - want.re).abs() < 2e-5 && (got.im - want.im).abs() < 2e-5,
+                    "第 {i} 个数据子载波频响不一致: {got:?} vs {want:?}"
+                );
+            }
+            // 再用真值频响核对插值边界：最大时延必须小于 n/spacing。
+            assert!(taps.iter().all(|t| t.delay < n / spacing));
+            cases += 1;
+        }
+        assert_eq!(cases, 2, "OFDM 导频向量条数不对");
+    }
+
+    #[test]
     fn ber_helper_counts() {
         assert!((ber(&[0, 1, 1], &[0, 1, 0]) - 1.0 / 3.0).abs() < 1e-12);
     }

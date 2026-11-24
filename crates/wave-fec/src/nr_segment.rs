@@ -5,7 +5,8 @@
 //! - 选择 lifting，把每段补 filler 到 `Kb*Z`；
 //! - 解码后校验每段 CRC24B 并拼回传输块。
 //!
-//! 没有做 TB CRC24A 的添加、没有做 limited buffer / filler 在速率匹配里的跳过。
+//! filler 按 38.212 放在码块**末尾**：`c_rk = <NULL>, k = K'..K-1`。
+//! 没有做 TB CRC24A 的添加。
 
 use crate::crc::{append_crc24b, check_crc24b};
 use crate::nr::{BaseGraph, NrCode, select_lifting_kb};
@@ -18,8 +19,9 @@ pub struct TbSegmenter {
     k_full: usize,
     z: usize,
     kcb: usize,
-    payload_lens: Vec<usize>,
-    filler: Vec<usize>,
+    b: usize,
+    cbz: usize,
+    filler: usize,
     code: NrCode,
 }
 
@@ -42,27 +44,17 @@ impl TbSegmenter {
         } else {
             b.div_ceil(kcb - 24)
         };
-        let k = if c == 1 {
-            b
-        } else {
-            b.div_ceil(c) + 24
-        };
-        let kb = bg.kb_for(k);
+        // 38.212：C>1 时每段载荷长度 K'=ceil(B/C)+24，最后一段不足
+        // 部分补 0；C=1 时 K'=B。
+        let cbz = b.div_ceil(c);
+        let k = if c == 1 { b } else { cbz + 24 };
+        // Kb 由 B 选，不是由单段 K 选；跨门限时两者可能不同。
+        let kb = bg.kb_for(b);
         let (z, _) = select_lifting_kb(bg, k, kb);
         let k_full = kb * z;
         assert!(k_full >= k);
-
-        // 尽量均分；前 b % c 段多 1 位。
-        let base = b / c;
-        let extra = b % c;
-        let payload_lens: Vec<usize> = (0..c)
-            .map(|r| base + usize::from(r < extra))
-            .collect();
         let crc_len = if c > 1 { 24 } else { 0 };
-        let filler: Vec<usize> = payload_lens
-            .iter()
-            .map(|&len| k_full - len - crc_len)
-            .collect();
+        let filler = k_full - cbz - crc_len;
         let code = NrCode::new_with_kb(bg, z, kb);
         Self {
             bg,
@@ -71,7 +63,8 @@ impl TbSegmenter {
             k_full,
             z,
             kcb,
-            payload_lens,
+            b,
+            cbz,
             filler,
             code,
         }
@@ -119,16 +112,25 @@ impl TbSegmenter {
         self.code.n()
     }
 
-    /// 第 `r` 段实际承载的传输块位数。
+    /// 第 `r` 段实际承载的传输块位数（最后一段可能短于 `ceil(B/C)`）。
     #[must_use]
     pub fn payload_len(&self, r: usize) -> usize {
-        self.payload_lens[r]
+        let start = r * self.cbz;
+        self.b.min(start + self.cbz).saturating_sub(start)
     }
 
-    /// 第 `r` 段前面的 filler 位数。
+    /// 每段末尾的 filler 位数（所有段相同）。
     #[must_use]
     pub fn filler(&self, r: usize) -> usize {
-        self.filler[r]
+        assert!(r < self.c, "段下标越界");
+        self.filler
+    }
+
+    /// 第 `r` 段 filler 的起始下标（`K'`）。
+    #[must_use]
+    pub fn filler_start(&self, r: usize) -> usize {
+        assert!(r < self.c, "段下标越界");
+        self.k_full - self.filler
     }
 
     /// 每段是否带 CRC24B。
@@ -137,27 +139,29 @@ impl TbSegmenter {
         self.c > 1
     }
 
-    /// 把传输块切成每段的 `Kb*Z` 信息位：`[filler][payload][CRC24B]`。
+    /// 把传输块切成每段的 `Kb*Z` 信息位：`[payload][CRC24B][filler]`。
     ///
     /// # Panics
     ///
     /// `tb.len()` 与构造时的 `b` 不同时 panic。
     #[must_use]
     pub fn segment(&self, tb: &[u8]) -> Vec<Vec<u8>> {
-        let b: usize = self.payload_lens.iter().sum();
-        assert_eq!(tb.len(), b, "传输块长度与构造时不一致");
+        assert_eq!(tb.len(), self.b, "传输块长度与构造时不一致");
         let mut out = Vec::with_capacity(self.c);
-        let mut cursor = 0;
         for r in 0..self.c {
-            let len = self.payload_lens[r];
-            let mut info = vec![0u8; self.k_full];
-            let start = self.filler[r];
-            info[start..start + len].copy_from_slice(&tb[cursor..cursor + len]);
-            cursor += len;
-            if self.has_block_crc() {
-                let framed = append_crc24b(&tb[cursor - len..cursor]);
-                info[start + len..start + len + 24].copy_from_slice(&framed[len..]);
+            let start = r * self.cbz;
+            let actual = self.payload_len(r);
+            let mut data = vec![0u8; self.cbz];
+            if actual > 0 {
+                data[..actual].copy_from_slice(&tb[start..start + actual]);
             }
+            let framed = if self.has_block_crc() {
+                append_crc24b(&data)
+            } else {
+                data
+            };
+            let mut info = vec![0u8; self.k_full];
+            info[..framed.len()].copy_from_slice(&framed);
             out.push(info);
         }
         out
@@ -194,7 +198,16 @@ impl TbSegmenter {
         self.encode(tb)
             .iter()
             .enumerate()
-            .map(|(r, cw)| self.code.rate_match_limited(cw, self.filler[r], e_per_block[r], rv, qm, ncb))
+            .map(|(r, cw)| {
+                self.code.rate_match_limited(
+                    cw,
+                    self.filler,
+                    e_per_block[r],
+                    rv,
+                    qm,
+                    ncb,
+                )
+            })
             .collect()
     }
 
@@ -225,21 +238,20 @@ impl TbSegmenter {
                 rv,
                 qm,
                 ncb,
-                self.filler[r],
+                self.filler,
             );
             let result = self.code.decode_f32(&full, iters);
             if !result.converged {
                 return None;
             }
-            let start = self.filler[r];
-            let len = self.payload_lens[r];
+            let len = self.payload_len(r);
             if self.has_block_crc() {
-                let end = start + len + 24;
-                if end > result.bits.len() || !check_crc24b(&result.bits[start..end]) {
+                let end = self.cbz + 24;
+                if end > result.bits.len() || !check_crc24b(&result.bits[..end]) {
                     return None;
                 }
             }
-            tb.extend_from_slice(&result.bits[start..start + len]);
+            tb.extend_from_slice(&result.bits[..len]);
         }
         Some(tb)
     }
@@ -262,15 +274,14 @@ impl TbSegmenter {
             if !result.converged {
                 return None;
             }
-            let start = self.filler[r];
-            let len = self.payload_lens[r];
+            let len = self.payload_len(r);
             if self.has_block_crc() {
-                let end = start + len + 24;
-                if end > result.bits.len() || !check_crc24b(&result.bits[start..end]) {
+                let end = self.cbz + 24;
+                if end > result.bits.len() || !check_crc24b(&result.bits[..end]) {
                     return None;
                 }
             }
-            tb.extend_from_slice(&result.bits[start..start + len]);
+            tb.extend_from_slice(&result.bits[..len]);
         }
         Some(tb)
     }
@@ -299,7 +310,8 @@ mod tests {
         let tb = payload(500);
         let blocks = seg.segment(&tb);
         assert_eq!(blocks.len(), 1);
-        assert_eq!(&blocks[0][28..], &tb[..]);
+        assert_eq!(&blocks[0][..500], &tb[..]);
+        assert!(blocks[0][500..].iter().all(|&b| b == 0));
     }
 
     #[test]
@@ -419,6 +431,235 @@ mod tests {
 
     fn llrs_placeholder() -> Vec<Vec<f32>> {
         vec![Vec::new(), Vec::new()]
+    }
+
+    #[test]
+    fn reference_segmentation_bit_exact() {
+        // py3gpp.nrCodeBlockSegmentLDPC 生成；文本里的 2 代表 filler(-1)。
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/nr/vectors/segment_vectors.txt"
+        ));
+        let mut lines = text.lines();
+        let mut cases = 0usize;
+        while let Some(header) = lines.next() {
+            let Some(rest) = header.strip_prefix("case ") else {
+                continue;
+            };
+            let mut bg = None;
+            let mut b = 0usize;
+            let mut c = 0usize;
+            let mut expected_k = 0usize;
+            let mut expected_f = 0usize;
+            for kv in rest.split(' ') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                if k == "F" {
+                    // py3gpp 的 F 是 list 风格 "[28]"，这里只取数字。
+                    expected_f = v
+                        .trim_matches(|ch| ch == '[' || ch == ']')
+                        .parse()
+                        .unwrap();
+                    continue;
+                }
+                let v: usize = v.parse().unwrap();
+                match k {
+                    "bg" => bg = Some(if v == 1 { BaseGraph::Bg1 } else { BaseGraph::Bg2 }),
+                    "b" => b = v,
+                    "c" => c = v,
+                    "K" => expected_k = v,
+                    _ => {}
+                }
+            }
+            let tb: Vec<u8> = lines
+                .next()
+                .expect("缺 tb 行")
+                .strip_prefix("tb=")
+                .expect("tb 行格式")
+                .bytes()
+                .map(|x| u8::from(x == b'1'))
+                .collect();
+            let mut expected = Vec::with_capacity(c);
+            for _ in 0..c {
+                let block = lines
+                    .next()
+                    .expect("缺 block 行")
+                    .split_once('=')
+                    .expect("block 行格式")
+                    .1;
+                let bits: Vec<u8> = block.bytes().map(|x| u8::from(x == b'1')).collect();
+                let marker: Vec<bool> = block.bytes().map(|x| x == b'2').collect();
+                assert_eq!(bits.len(), expected_k, "段长度不对");
+                let fillers = marker.iter().filter(|&&x| x).count();
+                assert_eq!(fillers, expected_f, "filler 数量不对");
+                expected.push((bits, marker));
+            }
+            let seg = TbSegmenter::new(bg.expect("缺 bg"), b);
+            assert_eq!(seg.c(), c, "b={b} C 不匹配");
+            assert_eq!(seg.k_full(), expected_k, "b={b} K 不匹配");
+            assert_eq!(seg.filler(0), expected_f, "b={b} F 不匹配");
+            let ours = seg.segment(&tb);
+            for (r, (got, (want, marker))) in ours.iter().zip(expected.iter()).enumerate() {
+                let filler_start = seg.filler_start(r);
+                for i in 0..expected_k {
+                    assert_eq!(
+                        marker[i],
+                        i >= filler_start,
+                        "b={b} 段 {r} 第 {i} 位 filler 标记位置不对（filler_start={filler_start}）"
+                    );
+                    assert_eq!(got[i], want[i], "b={b} 段 {r} 第 {i} 位不一致");
+                }
+                assert!(
+                    got[filler_start..].iter().all(|&x| x == 0),
+                    "b={b} 段 {r} filler 区不是全 0"
+                );
+            }
+            cases += 1;
+        }
+        assert_eq!(cases, 4, "分段向量条数不对");
+    }
+
+    #[test]
+    fn reference_filler_rate_match_bit_exact() {
+        // py3gpp 分段 -> nrLDPCEncode -> nrRateMatchLDPC。py3gpp 没有显式
+        // Ncb，这里按 Ncb=N-2Z 对拍；filler 跳过是这条测试的重点。
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/nr/vectors/rate_match_filler.txt"
+        ));
+        let mut lines = text.lines();
+        let mut cases = 0usize;
+        while let Some(header) = lines.next() {
+            let Some(rest) = header.strip_prefix("case ") else {
+                continue;
+            };
+            let mut bg = None;
+            let mut b = 0usize;
+            let mut c = 0usize;
+            let mut e_len = 0usize;
+            let mut rv = 0usize;
+            let mut qm = 0usize;
+            let mut expected_f = 0usize;
+            for kv in rest.split(' ') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                let v: usize = v.parse().unwrap();
+                match k {
+                    "bg" => bg = Some(if v == 1 { BaseGraph::Bg1 } else { BaseGraph::Bg2 }),
+                    "b" => b = v,
+                    "c" => c = v,
+                    "E" => e_len = v,
+                    "rv" => rv = v,
+                    "qm" => qm = v,
+                    "F" => expected_f = v,
+                    _ => {}
+                }
+            }
+            let tb: Vec<u8> = lines
+                .next()
+                .expect("缺 tb 行")
+                .strip_prefix("tb=")
+                .expect("tb 行格式")
+                .bytes()
+                .map(|x| u8::from(x == b'1'))
+                .collect();
+            let expected: Vec<u8> = lines
+                .next()
+                .expect("缺 e 行")
+                .strip_prefix("e=")
+                .expect("e 行格式")
+                .bytes()
+                .map(|x| u8::from(x == b'1'))
+                .collect();
+            let seg = TbSegmenter::new(bg.expect("缺 bg"), b);
+            assert_eq!(seg.c(), c, "b={b} C 不匹配");
+            assert_eq!(seg.filler(0), expected_f, "b={b} F 不匹配");
+            assert_eq!(expected.len(), e_len, "E 不匹配");
+            assert_eq!(e_len % (qm * c), 0, "这些向量假设 E 可均分");
+            let e_per = vec![e_len / c; c];
+            let got = seg.encode_rate_matched(&tb, &e_per, rv, qm, seg.n() - 2 * seg.z());
+            let flat: Vec<u8> = got.into_iter().flatten().collect();
+            let diffs: Vec<usize> = (0..e_len).filter(|&i| flat[i] != expected[i]).collect();
+            assert!(
+                diffs.is_empty(),
+                "filler RM b={b} rv={rv} qm={qm} E={e_len}: {} 位不一致，前几个 {:?}",
+                diffs.len(),
+                &diffs[..diffs.len().min(8)]
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 3, "filler 速率匹配向量条数不对");
+    }
+
+    #[test]
+    fn reference_explicit_ncb_rate_match() {
+        // 码字来自 py3gpp；Ncb 选择/跳 filler/重复/Qm 交织用独立 Python
+        // 实现（py3gpp 的 nrRateMatchLDPC 没有 Ncb 参数）。
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/nr/vectors/rate_match_ncb.txt"
+        ));
+        let mut lines = text.lines();
+        let mut cases = 0usize;
+        while let Some(header) = lines.next() {
+            let Some(rest) = header.strip_prefix("case ") else {
+                continue;
+            };
+            let mut bg = None;
+            let mut b = 0usize;
+            let mut ncb = 0usize;
+            let mut e_len = 0usize;
+            let mut rv = 0usize;
+            let mut qm = 0usize;
+            let mut expected_f = 0usize;
+            for kv in rest.split(' ') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                let v: usize = v.parse().unwrap();
+                match k {
+                    "bg" => bg = Some(if v == 1 { BaseGraph::Bg1 } else { BaseGraph::Bg2 }),
+                    "b" => b = v,
+                    "Ncb" => ncb = v,
+                    "E" => e_len = v,
+                    "rv" => rv = v,
+                    "qm" => qm = v,
+                    "F" => expected_f = v,
+                    _ => {}
+                }
+            }
+            let tb: Vec<u8> = lines
+                .next()
+                .expect("缺 tb 行")
+                .strip_prefix("tb=")
+                .expect("tb 行格式")
+                .bytes()
+                .map(|x| u8::from(x == b'1'))
+                .collect();
+            let expected: Vec<u8> = lines
+                .next()
+                .expect("缺 e 行")
+                .strip_prefix("e=")
+                .expect("e 行格式")
+                .bytes()
+                .map(|x| u8::from(x == b'1'))
+                .collect();
+            let seg = TbSegmenter::new(bg.expect("缺 bg"), b);
+            assert_eq!(seg.filler(0), expected_f);
+            let got = seg.encode_rate_matched(&tb, &[e_len], rv, qm, ncb);
+            let flat = &got[0];
+            let diffs: Vec<usize> = (0..e_len).filter(|&i| flat[i] != expected[i]).collect();
+            assert!(
+                diffs.is_empty(),
+                "Ncb RM b={b} Ncb={ncb} rv={rv} qm={qm}: {} 位不一致，前几个 {:?}",
+                diffs.len(),
+                &diffs[..diffs.len().min(8)]
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 3, "显式 Ncb 向量条数不对");
     }
 
     #[test]
