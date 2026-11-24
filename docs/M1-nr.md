@@ -64,6 +64,31 @@
 rate_dematch → decode_f32` 恢复全部信息位。这是位置和符号的闭环，不是
 第三方 LLR 向量。
 
+## 码块分段（38.212 5.2.2，DL-SCH 形状）
+
+`TbSegmenter::new(bg, b)` 接受**已经加过 TB CRC24A** 的传输块：
+
+- `Kcb`：BG1 `22×384=8448`，BG2 `10×384=3840`。
+- `B <= Kcb`：`C=1`、`K=B`，**不额外加 CRC24B**。
+- `B > Kcb`：`C=ceil(B/(Kcb-24))`、`K=ceil(B/C)+24`，每段加 CRC24B。
+- 按 `K` 选 lifting `Z`，每段信息位补到 `Kb×Z`；布局是
+  `[filler 0][payload][CRC24B]`，filler 在前。
+- 解码要求每段 LDPC **收敛**且 CRC24B 通过，再拼回传输块；不收敛直接拒绝。
+  这是必要的：全零帧的 CRC24B 余数也是 0，单看 CRC 会假通过。
+
+读数（100 次编码 / 100 次解码，release，原始
+`docs/results-m1-nr-segment.txt`）：
+
+| 基图 | TB | C | Z | K_full | N | filler | 编码 | 解码（20 轮上限） |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| BG1 | 500 | 1 | 24 | 528 | 1632 | 28 | 45.4 Mbps | 22.1 Mbps |
+| BG1 | 9000 | 2 | 208 | 4576 | 14144 | 52 | 117.4 Mbps | 16.5 Mbps |
+| BG2 | 1200 | 1 | 120 | 1200 | 6240 | 0 | 97.5 Mbps | 12.6 Mbps |
+| BG2 | 8000 | 3 | 288 | 2880 | 14976 | 189 | 84.9 Mbps | 11.8 Mbps |
+
+小 TB 的吞吐被固定开销拖低是正常的；解码 Mbps 按 TB 信息位算，且上限 20 轮。
+这里证明分段、CRC24B、filler 布局和重组闭环，不是吞吐极限。
+
 ## 读数（release，本机）
 
 | 基图 | Z | K | N | 码率 | 编码 | 解码 f32（1 轮收敛） |
@@ -158,8 +183,11 @@ FER 2%，f32 是 0。读数 `docs/results-m1-nr-ber-i8.txt`。C ABI 只收
 
 ## 未做 / 边界
 
-- **没有做速率匹配的 limited buffer / filler**：`Ncb` 固定为 `N-2Z`，
-  BG2 的 filler 位与码块分段未实现；`rate_match` 不接受 `-1` 占位。
+- **没有做速率匹配的 limited buffer / filler 跳过**：`Ncb` 固定为 `N-2Z`；
+  `TbSegmenter` 的 filler 只存在于编码信息位里，`rate_match` 不会跳过它。
+- **没有做 TB CRC24A 的添加**：分段器输入是已经带 TB CRC 的块；也没有做
+  CB 级速率匹配/软缓冲的 HARQ 合并。
 - **BG2 只做 Kb=10**：`Kb=6/8/9` 的分段与 filler bits 未做。
-- 解码器单路仍是标量；AVX2 只有 8 路 f32 批，没有 16 路 i8。
-- 没有 Polar。
+- 解码器单路仍是标量；AVX2 有 8 路 f32 和 16 路 i8 批解码，但没有消息级
+  per-lane 冻结掩码。
+- Polar 在 `crates/wave-fec/src/polar.rs`，见 `docs/M1-polar.md`。

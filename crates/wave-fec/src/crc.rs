@@ -9,6 +9,9 @@ const MASK: u32 = 0x00FF_FFFF;
 
 /// 38.212 的 CRC11：`D^11 + D^10 + D^9 + D^5 + 1`。去掉最高次后低 11 位是 `0x621`。
 const POLY11: u32 = 0x621;
+
+/// 38.212 的 CRC24B：`D^24 + D^23 + D^6 + D^5 + D + 1`，低 24 位 `0x800063`。
+const POLY24B: u32 = 0x0080_0063;
 const MASK11: u32 = 0x7FF;
 
 fn crc_bits(bits: &[u8], mut crc: u32, poly: u32, width: u32, mask: u32) -> u32 {
@@ -32,6 +35,12 @@ pub fn crc24a(bits: &[u8]) -> u32 {
 #[must_use]
 pub fn crc11(bits: &[u8]) -> u32 {
     crc_bits(bits, 0, POLY11, 11, MASK11)
+}
+
+/// 计算 24 位 CRC-B 余数。
+#[must_use]
+pub fn crc24b(bits: &[u8]) -> u32 {
+    crc_bits(bits, 0, POLY24B, 24, MASK)
 }
 
 /// 追加 24 位 CRC，返回 `bits.len() + 24` 的帧。
@@ -70,6 +79,24 @@ pub fn check_crc11(bits: &[u8]) -> bool {
     bits.len() >= 11 && crc11(bits) == 0
 }
 
+/// 追加 24 位 CRC-B。
+#[must_use]
+pub fn append_crc24b(bits: &[u8]) -> Vec<u8> {
+    let crc = crc24b(bits);
+    let mut out = Vec::with_capacity(bits.len() + 24);
+    out.extend_from_slice(bits);
+    for i in 0..24 {
+        out.push(((crc >> (23 - i)) & 1) as u8);
+    }
+    out
+}
+
+/// 校验带 CRC24B 的帧；长度至少 24。
+#[must_use]
+pub fn check_crc24b(bits: &[u8]) -> bool {
+    bits.len() >= 24 && crc24b(bits) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +121,17 @@ mod tests {
         ];
         assert_eq!(append_crc11(&info), expected);
         assert!(check_crc11(&expected));
+    }
+
+    #[test]
+    fn crc24b_matches_reference_vector() {
+        let info = [1u8, 0, 1, 1, 0, 0, 1, 0, 1];
+        let expected = [
+            1u8, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1, 0,
+            1, 0, 1, 0, 1, 1,
+        ];
+        assert_eq!(append_crc24b(&info), expected);
+        assert!(check_crc24b(&expected));
     }
 
     #[test]

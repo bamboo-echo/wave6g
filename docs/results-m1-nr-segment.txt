@@ -1,0 +1,4 @@
+nr_segment,bg=Bg1,tb=500,c=1,z=24,k_full=528,n=1632,filler0=28,encode_us=11.0,decode_us=22.7,encode_mbps=45.4,decode_mbps=22.1,ok=1
+nr_segment,bg=Bg1,tb=9000,c=2,z=208,k_full=4576,n=14144,filler0=52,encode_us=76.7,decode_us=546.1,encode_mbps=117.4,decode_mbps=16.5,ok=1
+nr_segment,bg=Bg2,tb=1200,c=1,z=120,k_full=1200,n=6240,filler0=0,encode_us=12.3,decode_us=95.4,encode_mbps=97.5,decode_mbps=12.6,ok=1
+nr_segment,bg=Bg2,tb=8000,c=3,z=288,k_full=2880,n=14976,filler0=189,encode_us=94.3,decode_us=678.9,encode_mbps=84.9,decode_mbps=11.8,ok=1
