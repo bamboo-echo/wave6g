@@ -65,6 +65,21 @@
 
 **延迟边界**：16 路批的墙钟，复用路径约 `16 × 0.41 ≈ 6.6 µs`，分配路径约 10.6 µs；单路解码仍是 4.5 µs。批处理提高吞吐、降低摊薄成本；只有一块要解时，等批反而更慢。低延迟场景应走单路或小批，并用早停砍迭代。
 
+## C ABI 批句柄
+
+`wave-fec::BatchScratch::decode_i8_flat(&[i8], iters)` 按 `b * N + v` 接收扁平 LLR，不构造 `Vec<Vec<i8>>`。
+
+`wave-hw` 导出（头文件 `crates/wave-hw/include/wave.h`）：
+
+| 函数 | 说明 |
+|---|---|
+| `wave_batch_new(batch)` | 创建不透明句柄，失败返回空指针 |
+| `wave_batch_free(handle)` | 释放；空指针安全 |
+| `wave_batch_size(handle)` | 批大小；空指针返回 0 |
+| `wave_batch_decode_i8(handle, llr, out, iters, converged)` | 扁平 LLR 解码，热路径零分配；返回 0 / -1 / -2 |
+
+协议版本升到 2。实测（Rust 测试）：4 路干净码字全部收敛，信息位逐位还原。C ABI 目前走标量后端，AVX2 还没穿过 C 边界；FPGA 比特流仍未做。
+
 ## 复算
 
 ```powershell

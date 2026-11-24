@@ -466,7 +466,6 @@ impl BatchScratch {
         for llr in llrs {
             assert_eq!(llr.len(), N);
         }
-        let rows = rows();
 
         self.post.fill(0);
         for (b, llr) in llrs.iter().enumerate() {
@@ -474,6 +473,31 @@ impl BatchScratch {
                 self.post[v * batch + b] = i16::from(llr[v]);
             }
         }
+        self.decode_loaded(iters)
+    }
+
+    /// 扁平 LLR 入口：`llr` 按 `b * N + v` 存放，给 C ABI / 流式仿真用，
+    /// 不做 `Vec<Vec<i8>>` 中转，热路径零分配。
+    ///
+    /// # Panics
+    ///
+    /// `llr.len()` 不是 `batch * N` 时 panic。
+    pub fn decode_i8_flat(&mut self, llr: &[i8], iters: usize) -> BatchOutcome<'_> {
+        let batch = self.batch;
+        assert_eq!(llr.len(), batch * N, "扁平 LLR 长度必须是 batch * N");
+        for b in 0..batch {
+            let src = &llr[b * N..(b + 1) * N];
+            for v in 0..N {
+                self.post[v * batch + b] = i16::from(src[v]);
+            }
+        }
+        self.decode_loaded(iters)
+    }
+
+    fn decode_loaded(&mut self, iters: usize) -> BatchOutcome<'_> {
+        let batch = self.batch;
+        let rows = rows();
+
         for row in &mut self.msgs {
             row.fill(0);
         }
@@ -686,6 +710,32 @@ mod tests {
                 );
             }
             assert!(outcome.all_converged());
+        }
+    }
+
+    #[test]
+    fn flat_entry_matches_nested_batch() {
+        let mut rng = Rng::new(18);
+        let batch = 16usize;
+        let mut llrs = Vec::with_capacity(batch);
+        for _ in 0..batch {
+            let u = random_bits(K, &mut rng);
+            let cw = encode(&u);
+            llrs.push(
+                cw.iter()
+                    .map(|&bit| if bit == 0 { 12i8 } else { -12 })
+                    .collect::<Vec<i8>>(),
+            );
+        }
+        let flat: Vec<i8> = llrs.iter().flat_map(|v| v.iter().copied()).collect();
+        let mut scratch = BatchScratch::new(batch);
+        let flat_bits: Vec<Vec<u8>> = {
+            let outcome = scratch.decode_i8_flat(&flat, 20);
+            (0..batch).map(|b| outcome.bits_of(b).to_vec()).collect()
+        };
+        let reference = scratch.decode_i8(&llrs, 20);
+        for b in 0..batch {
+            assert_eq!(flat_bits[b], reference.bits_of(b), "第 {b} 条 flat 与嵌套不一致");
         }
     }
 
