@@ -11,12 +11,14 @@
 use std::time::Instant;
 
 use wave_core::{Complex32, Rng, add_awgn};
-use wave_simd::{Avx2Scratch, decode_batch_i8_fast};
 use wave_fec::{
-    BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate,
-    syndrome_ok,
+    BaseGraph, BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode,
+    rate, syndrome_ok,
 };
 use wave_ftn::{AMP, FtnConfig, bit_errors, cancel_isi, correlate, modulate};
+use wave_link::{Estimator, Link, LinkConfig};
+use wave_ofdm::{Modulation, Tap};
+use wave_simd::{Avx2Scratch, decode_batch_i8_fast};
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
@@ -35,6 +37,7 @@ fn main() {
         "scratch" => scratch_ab(),
         "ofdm" => ofdm(),
         "ofdm_pilot" => ofdm_pilot(),
+        "nr_e2e" => nr_e2e(),
         "ftn" => ftn(),
         "all" => {
             ldpc();
@@ -1118,6 +1121,127 @@ fn ldpc() {
             "ldpc,{db:.1},{:.5},{:.4},{rounds}",
             bit_err as f64 / (rounds * K) as f64,
             block_err as f64 / rounds as f64
+        );
+    }
+}
+
+fn nr_e2e() {
+    let base = LinkConfig {
+        bg: BaseGraph::Bg1,
+        tb_bits: 476,
+        modulation: Modulation::Qpsk,
+        fft: 64,
+        cp: 16,
+        pilot_spacing: 4,
+        ofdm_symbols: 22,
+        ncb: 0,
+        rv: 0,
+        iters: 20,
+    };
+    let bg2 = LinkConfig {
+        bg: BaseGraph::Bg2,
+        tb_bits: 276,
+        ofdm_symbols: 16,
+        ..base
+    };
+    let gain_norm = 1.0 / (1.0f32 + 0.25 + 0.04).sqrt();
+    let two_taps = [
+        Tap {
+            delay: 0,
+            gain: Complex32::new(gain_norm, 0.0),
+        },
+        Tap {
+            delay: 3,
+            gain: Complex32::new(0.5 * gain_norm, -0.2 * gain_norm),
+        },
+    ];
+    run_nr_e2e_case(
+        "awgn_bg1_a476_qpsk",
+        base,
+        &[],
+        &[-2.0, 0.0, 2.0, 4.0],
+        200,
+        0x1111,
+    );
+    run_nr_e2e_case(
+        "awgn_bg2_a276_qpsk",
+        bg2,
+        &[],
+        &[-6.0, -4.0, -2.0, 0.0],
+        200,
+        0x2222,
+    );
+    run_nr_e2e_case(
+        "pilot_bg1_a476_2tap",
+        base,
+        &two_taps,
+        &[-4.0, -2.0, 0.0, 2.0],
+        200,
+        0x3333,
+    );
+}
+
+fn run_nr_e2e_case(
+    name: &str,
+    cfg: LinkConfig,
+    taps: &[Tap],
+    esn0_db: &[f32],
+    frames: usize,
+    seed: u64,
+) {
+    let link = Link::new(cfg);
+    let probe = link.transmit(&vec![0u8; cfg.tb_bits]);
+    let audit = link.audit(&probe);
+    println!(
+        "nr_e2e_audit,{name},tb_crc={},seg_count={},seg_crc={},filler={},syndrome={},rate_len={},symbol_bits={},clean_llr={},all={}",
+        audit.tb_crc_ok,
+        audit.segment_count_ok,
+        audit.segment_crc_ok,
+        audit.filler_ok,
+        audit.syndrome_ok,
+        audit.rate_lengths_ok,
+        audit.symbol_bits_ok,
+        audit.clean_llr_ok,
+        audit.all()
+    );
+    let coded_len: usize = link.e_per_block().iter().sum();
+    let rate = cfg.tb_bits as f64 / coded_len as f64;
+    let ebn0_offset_db = 10.0 * (rate * cfg.modulation.bits_per_symbol() as f64).log10();
+    let mut rng = Rng::new(seed);
+    println!("nr_e2e,{name},esn0_db,ebn0_db,sigma2,raw_ber,payload_ber,bler,noise_var,frames,decoded_frames");
+    for &db in esn0_db {
+        let sigma2 = 10f32.powf(-db / 10.0);
+        let ebn0_db = f64::from(db) - ebn0_offset_db;
+        let mut raw_errors = 0usize;
+        let mut payload_errors = 0usize;
+        let mut decoded_frames = 0usize;
+        let mut bler = 0usize;
+        let mut noise_sum = 0.0f64;
+        for _ in 0..frames {
+            let tb: Vec<u8> = (0..cfg.tb_bits)
+                .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                .collect();
+            let tx = link.transmit(&tb);
+            let rx = link.propagate(&tx, taps, sigma2, &mut rng);
+            let out = link.receive(&tx, &rx, Estimator::Pilot, sigma2);
+            raw_errors += out.raw_errors;
+            if let Some(errors) = out.payload_errors {
+                payload_errors += errors;
+                decoded_frames += 1;
+            }
+            bler += usize::from(out.bler);
+            noise_sum += f64::from(out.noise_var);
+        }
+        let raw_ber = raw_errors as f64 / (frames * coded_len) as f64;
+        let payload_ber = if decoded_frames == 0 {
+            f64::NAN
+        } else {
+            payload_errors as f64 / (decoded_frames * cfg.tb_bits) as f64
+        };
+        println!(
+            "nr_e2e,{name},{db:.1},{ebn0_db:.2},{sigma2:.6},{raw_ber:.5},{payload_ber:.5},{:.4},{:.5},{frames},{decoded_frames}",
+            bler as f64 / frames as f64,
+            noise_sum / frames as f64
         );
     }
 }

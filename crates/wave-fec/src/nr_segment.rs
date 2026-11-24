@@ -112,6 +112,12 @@ impl TbSegmenter {
         self.code.n()
     }
 
+    /// 每段载荷长度 `ceil(B/C)`（最后一段实际位更少，但码块内补 0 到这个长度）。
+    #[must_use]
+    pub fn cbz(&self) -> usize {
+        self.cbz
+    }
+
     /// 第 `r` 段实际承载的传输块位数（最后一段可能短于 `ceil(B/C)`）。
     #[must_use]
     pub fn payload_len(&self, r: usize) -> usize {
