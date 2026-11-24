@@ -445,7 +445,7 @@ fn nr_i8() {
 
 fn ofdm() {
     use wave_core::Rng;
-    use wave_ofdm::{Modulation, Ofdm, demap_llr, map_bits};
+    use wave_ofdm::{Modulation, Ofdm, Tap, demap_llr, map_bits};
 
     let ofdm = Ofdm::new(64, 16);
     let bins = ofdm.bins().len();
@@ -489,6 +489,52 @@ fn ofdm() {
                 frames * bits_per_frame
             );
         }
+    }
+
+    // 两径、延迟 3（< CP=16），已知信道迫零均衡。
+    let taps = [
+        Tap {
+            delay: 0,
+            gain: Complex32::new(1.0, 0.0),
+        },
+        Tap {
+            delay: 3,
+            gain: Complex32::new(0.5, -0.2),
+        },
+    ];
+    for ebn0_db in [2.0f64, 4.0, 6.0] {
+        let ebn0 = 10f64.powf(ebn0_db / 10.0);
+        let sigma2 = (1.0 / (2.0 * ebn0)) as f32;
+        let sigma = (sigma2 / 2.0).sqrt();
+        let frames = 50usize;
+        let bits_per_frame = 2 * bins;
+        let mut errors = 0usize;
+        for _ in 0..frames {
+            let bits: Vec<u8> = (0..bits_per_frame)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    u8::from((state >> 31) & 1 == 1)
+                })
+                .collect();
+            let symbols = map_bits(&bits, Modulation::Qpsk);
+            let time = ofdm.modulate(&symbols);
+            let mut received = ofdm.pass_channel(&time, &taps);
+            add_awgn(&mut received, sigma, &mut rng);
+            let back = ofdm.demodulate_equalized(&received, &taps);
+            let llr = demap_llr(&back, sigma2, Modulation::Qpsk);
+            errors += bits
+                .iter()
+                .zip(&llr)
+                .filter(|&(b, l)| (*b == 0) != (*l >= 0.0))
+                .count();
+        }
+        println!(
+            "ofdm_multipath,mod=Qpsk,taps=2,delay=3,cp=16,ebn0_db={ebn0_db:.0},ber={:.3e},bits={}",
+            errors as f64 / (frames * bits_per_frame) as f64,
+            frames * bits_per_frame
+        );
     }
 
     // 编码链路：自造 4×8 LDPC（K=128,N=256） + QPSK + 一个 256 点 OFDM 符号。

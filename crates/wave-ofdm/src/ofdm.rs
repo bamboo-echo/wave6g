@@ -62,6 +62,73 @@ impl Ofdm {
     pub fn symbol_len(&self) -> usize {
         self.n + self.cp
     }
+}
+
+/// 一条多径抽头。
+#[derive(Clone, Copy, Debug)]
+pub struct Tap {
+    /// 延迟，单位是时域样本。
+    pub delay: usize,
+    /// 复增益。
+    pub gain: Complex32,
+}
+
+impl Ofdm {
+    /// 把时域符号过一遍抽头延迟线；输出长度不变，尾部截断。
+    ///
+    /// 只处理单个符号，要求所有 `delay <= cp`，否则 CP 不够长、结果有 ISI。
+    ///
+    /// # Panics
+    ///
+    /// 任一抽头延迟大于 CP 时 panic。
+    #[must_use]
+    pub fn pass_channel(&self, samples: &[Complex32], taps: &[Tap]) -> Vec<Complex32> {
+        assert_eq!(samples.len(), self.symbol_len(), "时域样本数不对");
+        assert!(
+            taps.iter().all(|t| t.delay <= self.cp),
+            "抽头延迟超过 CP，单符号模型不再成立"
+        );
+        let mut out = vec![Complex32::ZERO; samples.len()];
+        for &tap in taps {
+            for i in tap.delay..samples.len() {
+                out[i] = out[i] + samples[i - tap.delay] * tap.gain;
+            }
+        }
+        out
+    }
+
+    /// 已知信道下每个数据子载波的频响。
+    #[must_use]
+    pub fn cfr(&self, taps: &[Tap]) -> Vec<Complex32> {
+        self.bins
+            .iter()
+            .map(|&bin| {
+                taps.iter()
+                    .map(|t| {
+                        let phase = -2.0 * core::f32::consts::PI * (bin * t.delay) as f32
+                            / self.n as f32;
+                        Complex32::new(phase.cos(), phase.sin()) * t.gain
+                    })
+                    .fold(Complex32::ZERO, |a, b| a + b)
+            })
+            .collect()
+    }
+
+    /// 解调后用已知频响做迫零均衡。
+    ///
+    /// # Panics
+    ///
+    /// `samples.len() != symbol_len()` 时 panic。
+    #[must_use]
+    pub fn demodulate_equalized(&self, samples: &[Complex32], taps: &[Tap]) -> Vec<Complex32> {
+        let mut symbols = self.demodulate(samples);
+        let h = self.cfr(taps);
+        for (symbol, h) in symbols.iter_mut().zip(&h) {
+            assert!(h.norm2() > 1e-12, "频响零点无法迫零");
+            *symbol = (*symbol * h.conj()).scale(1.0 / h.norm2());
+        }
+        symbols
+    }
 
     /// 把 `bins.len()` 个频域符号调成一个带 CP 的时域符号。
     ///
@@ -133,6 +200,32 @@ mod tests {
         let time = ofdm.modulate(&symbols);
         for k in 0..ofdm.cp() {
             assert_eq!(time[k], time[ofdm.n() + k]);
+        }
+    }
+
+    #[test]
+    fn multipath_equalization_recovers_constellation() {
+        let ofdm = Ofdm::new(64, 16);
+        let taps = [
+            Tap {
+                delay: 0,
+                gain: Complex32::new(1.0, 0.0),
+            },
+            Tap {
+                delay: 3,
+                gain: Complex32::new(0.5, -0.2),
+            },
+        ];
+        let bits: Vec<u8> = (0..2 * ofdm.bins().len())
+            .map(|i| u8::from(i % 3 == 0))
+            .collect();
+        let symbols = map_bits(&bits, Modulation::Qpsk);
+        let time = ofdm.modulate(&symbols);
+        let received = ofdm.pass_channel(&time, &taps);
+        let equalized = ofdm.demodulate_equalized(&received, &taps);
+        for (i, (a, b)) in symbols.iter().zip(&equalized).enumerate() {
+            assert!((a.re - b.re).abs() < 1e-3, "第 {i} 个实部");
+            assert!((a.im - b.im).abs() < 1e-3, "第 {i} 个虚部");
         }
     }
 

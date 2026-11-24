@@ -13,7 +13,10 @@ ofdm_uncoded,mod=Qam64,fft=64,cp=16,bins=63,ebn0_db=4,ber=1.165e-1,bits=18900
 ofdm_uncoded,mod=Qam64,fft=64,cp=16,bins=63,ebn0_db=6,ber=8.386e-2,bits=18900
 ofdm_uncoded,mod=Qam64,fft=64,cp=16,bins=63,ebn0_db=8,ber=5.037e-2,bits=18900
 ofdm_uncoded,mod=Qam64,fft=64,cp=16,bins=63,ebn0_db=10,ber=2.714e-2,bits=18900
-ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=2,ber=6.367e-3,fer=0.215,codewords=200
-ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=3,ber=4.687e-4,fer=0.035,codewords=200
-ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=4,ber=3.906e-5,fer=0.005,codewords=200
-ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=5,ber=7.813e-5,fer=0.010,codewords=200
+ofdm_multipath,mod=Qpsk,taps=2,delay=3,cp=16,ebn0_db=2,ber=5.524e-2,bits=6300
+ofdm_multipath,mod=Qpsk,taps=2,delay=3,cp=16,ebn0_db=4,ber=3.190e-2,bits=6300
+ofdm_multipath,mod=Qpsk,taps=2,delay=3,cp=16,ebn0_db=6,ber=1.460e-2,bits=6300
+ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=2,ber=7.148e-3,fer=0.230,codewords=200
+ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=3,ber=8.203e-4,fer=0.055,codewords=200
+ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=4,ber=7.813e-5,fer=0.005,codewords=200
+ofdm_coded,code=ldpc4x8,mod=Qpsk,fft=256,cp=64,ebn0_db=5,ber=0.000e0,fer=0.000,codewords=200

@@ -8,5 +8,5 @@
 pub mod ofdm;
 pub mod qam;
 
-pub use ofdm::Ofdm;
+pub use ofdm::{Ofdm, Tap};
 pub use qam::{Modulation, demap_llr, map_bits};
