@@ -89,7 +89,8 @@ impl PolarCode {
     pub fn decode_sc(&self, llr: &[f32]) -> Vec<u8> {
         assert_eq!(llr.len(), self.n);
         let mut u = vec![0u8; self.n];
-        let _ = self.sc_node(0, self.n, llr, &mut u);
+        let mut beta = vec![0u8; self.n];
+        self.sc_node(0, self.n, llr, &mut u, &mut beta);
         self.info.iter().map(|&i| u[i]).collect()
     }
 
@@ -154,7 +155,7 @@ impl PolarCode {
         d
     }
 
-    fn sc_node(&self, offset: usize, size: usize, llr: &[f32], u: &mut [u8]) -> Vec<u8> {
+    fn sc_node(&self, offset: usize, size: usize, llr: &[f32], u: &mut [u8], beta: &mut [u8]) {
         if size == 1 {
             let bit = if self.frozen[offset] {
                 0
@@ -162,25 +163,26 @@ impl PolarCode {
                 u8::from(llr[0] < 0.0)
             };
             u[offset] = bit;
-            return vec![bit];
+            beta[offset] = bit;
+            return;
         }
+        // n <= 1024，半长最大 512；栈上数组避免每个节点堆分配。
+        let mut a = [0.0f32; 512];
+        let mut b = [0.0f32; 512];
         let half = size / 2;
-        let mut a = vec![0.0f32; half];
-        let mut b = vec![0.0f32; half];
         for i in 0..half {
             a[i] = f_op(llr[i], llr[i + half]);
         }
-        let left = self.sc_node(offset, half, &a, u);
+        self.sc_node(offset, half, &a[..half], u, beta);
         for i in 0..half {
-            b[i] = llr[i + half] + (1.0 - 2.0 * f32::from(left[i])) * llr[i];
+            b[i] = llr[i + half] + (1.0 - 2.0 * f32::from(beta[offset + i])) * llr[i];
         }
-        let right = self.sc_node(offset + half, half, &b, u);
-        let mut beta = vec![0u8; size];
+        self.sc_node(offset + half, half, &b[..half], u, beta);
+        // 左子树 beta 在 [offset, offset+half)，右子树在 [offset+half, offset+size)；
+        // 就地合并成父节点部分和。
         for i in 0..half {
-            beta[i] = left[i] ^ right[i];
-            beta[i + half] = right[i];
+            beta[offset + i] ^= beta[offset + half + i];
         }
-        beta
     }
 }
 

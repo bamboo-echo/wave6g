@@ -237,7 +237,6 @@ fn polarber() {
 
     for (k, n) in [(100usize, 512usize), (256, 1024)] {
         let code = PolarCode::new(k, n);
-        let zeros = vec![0u8; k];
         let rounds = 200usize;
         for ebn0_db in [0.0f64, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
             let rate = k as f64 / n as f64;
