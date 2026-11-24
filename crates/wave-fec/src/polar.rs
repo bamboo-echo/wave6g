@@ -3,6 +3,7 @@
 //! 当前只做 `n <= 1024` 的母码，不含 5.4.1 的速率匹配与 5.4.1.1 的子块交织；
 //! 编码输出是完整 `n` 比特码字。
 
+use crate::crc::{append_crc24a, check_crc24a};
 use crate::polar_tables::POLAR_SEQ;
 
 /// 一个 `(n, k)` Polar 码。
@@ -11,6 +12,51 @@ pub struct PolarCode {
     k: usize,
     info: Vec<usize>,
     frozen: Vec<bool>,
+}
+
+/// 一条 SCL 路径。
+#[derive(Clone)]
+struct Path {
+    metric: f32,
+    /// 已判决的 `u`，长度 `n`，只填到当前叶子。
+    u: Vec<u8>,
+    /// 每层的 alpha LLR。
+    alpha: Vec<Vec<f32>>,
+    /// 每层的部分和 beta。
+    beta: Vec<Vec<u8>>,
+    /// 右子树递归前保存的左子树 beta。
+    left: Vec<Vec<u8>>,
+}
+
+impl Path {
+    fn new(llr: &[f32], n: usize) -> Self {
+        let levels = n.trailing_zeros() as usize + 1;
+        let mut alpha = Vec::with_capacity(levels);
+        let mut beta = Vec::with_capacity(levels);
+        let mut left = Vec::with_capacity(levels);
+        for depth in 0..levels {
+            let len = n >> depth;
+            alpha.push(vec![0.0f32; len]);
+            beta.push(vec![0u8; len]);
+            left.push(vec![0u8; len]);
+        }
+        alpha[0].copy_from_slice(llr);
+        Self {
+            metric: 0.0,
+            u: vec![0u8; n],
+            alpha,
+            beta,
+            left,
+        }
+    }
+}
+
+fn softplus(x: f32) -> f32 {
+    if x > 0.0 {
+        x + (-x).exp().ln_1p()
+    } else {
+        x.exp().ln_1p()
+    }
 }
 
 impl PolarCode {
@@ -153,6 +199,129 @@ impl PolarCode {
             d[SUBBLOCK_PERM[sub] * block + i % block] = v;
         }
         d
+    }
+
+    fn scl_node(
+        &self,
+        offset: usize,
+        size: usize,
+        depth: usize,
+        paths: &mut Vec<Path>,
+        list_size: usize,
+    ) {
+        if size == 1 {
+            let mut candidates = Vec::with_capacity(paths.len() * 2);
+            for path in paths.drain(..) {
+                let a = path.alpha[depth][0];
+                if self.frozen[offset] {
+                    let mut p = path;
+                    p.metric += softplus(-a);
+                    p.u[offset] = 0;
+                    p.beta[depth][0] = 0;
+                    candidates.push(p);
+                } else {
+                    let mut p0 = path.clone();
+                    p0.metric += softplus(-a);
+                    p0.u[offset] = 0;
+                    p0.beta[depth][0] = 0;
+                    candidates.push(p0);
+
+                    let mut p1 = path;
+                    p1.metric += softplus(a);
+                    p1.u[offset] = 1;
+                    p1.beta[depth][0] = 1;
+                    candidates.push(p1);
+                }
+            }
+            candidates.sort_by(|a, b| a.metric.total_cmp(&b.metric));
+            candidates.truncate(list_size);
+            *paths = candidates;
+            return;
+        }
+
+        let half = size / 2;
+        for path in paths.iter_mut() {
+            for i in 0..half {
+                path.alpha[depth + 1][i] =
+                    f_op(path.alpha[depth][i], path.alpha[depth][i + half]);
+            }
+        }
+        self.scl_node(offset, half, depth + 1, paths, list_size);
+
+        for path in paths.iter_mut() {
+            path.left[depth + 1][..half]
+                .copy_from_slice(&path.beta[depth + 1][..half]);
+            for i in 0..half {
+                let a = path.alpha[depth][i];
+                let b = path.alpha[depth][i + half];
+                let left_bit = path.left[depth + 1][i];
+                path.alpha[depth + 1][i] = b + (1.0 - 2.0 * f32::from(left_bit)) * a;
+            }
+        }
+        self.scl_node(offset + half, half, depth + 1, paths, list_size);
+
+        for path in paths.iter_mut() {
+            for i in 0..half {
+                path.beta[depth][i] = path.left[depth + 1][i] ^ path.beta[depth + 1][i];
+                // SC 合并后右半保持右子树 beta，父节点的 g 运算会读整段。
+                path.beta[depth][half + i] = path.beta[depth + 1][i];
+            }
+        }
+    }
+
+    fn scl_paths(&self, llr: &[f32], list_size: usize) -> Vec<Path> {
+        assert_eq!(llr.len(), self.n);
+        assert!(list_size >= 1, "SCL 列表长度必须 >= 1");
+        let mut paths = vec![Path::new(llr, self.n)];
+        self.scl_node(0, self.n, 0, &mut paths, list_size);
+        paths.sort_by(|a, b| a.metric.total_cmp(&b.metric));
+        paths
+    }
+
+    /// SCL 解码，返回列表里路径度量最好的 `k` 个信息位。
+    ///
+    /// `list_size = 1` 时与 [`Self::decode_sc`] 逐位一致。
+    ///
+    /// # Panics
+    ///
+    /// `llr.len() != n` 或 `list_size == 0` 时 panic。
+    #[must_use]
+    pub fn decode_scl(&self, llr: &[f32], list_size: usize) -> Vec<u8> {
+        let paths = self.scl_paths(llr, list_size);
+        let best = paths.first().expect("至少一条路径");
+        self.info.iter().map(|&i| best.u[i]).collect()
+    }
+
+    /// 编码 `k-24` 个信息位：先追加 CRC24A，再做 Polar 编码。
+    ///
+    /// # Panics
+    ///
+    /// `payload.len() != k - 24` 或 `k < 24` 时 panic。
+    #[must_use]
+    pub fn encode_crc24(&self, payload: &[u8]) -> Vec<u8> {
+        assert!(self.k >= 24, "k={} 不足 24 位 CRC", self.k);
+        assert_eq!(payload.len(), self.k - 24, "payload 长度必须是 k-24");
+        self.encode(&append_crc24a(payload))
+    }
+
+    /// CA-SCL：按路径度量从小到大找第一条 CRC24A 通过的路径。
+    ///
+    /// 返回 `k-24` 个信息位；没有路径通过 CRC 时返回 `None`。
+    ///
+    /// # Panics
+    ///
+    /// `k < 24`、`llr.len() != n` 或 `list_size == 0` 时 panic。
+    #[must_use]
+    pub fn decode_scl_crc24(&self, llr: &[f32], list_size: usize) -> Option<Vec<u8>> {
+        assert!(self.k >= 24, "k={} 不足 24 位 CRC", self.k);
+        let paths = self.scl_paths(llr, list_size);
+        for path in paths {
+            let framed: Vec<u8> = self.info.iter().map(|&i| path.u[i]).collect();
+            if check_crc24a(&framed) {
+                return Some(framed[..self.k - 24].to_vec());
+            }
+        }
+        None
     }
 
     fn sc_node(&self, offset: usize, size: usize, llr: &[f32], u: &mut [u8], beta: &mut [u8]) {
@@ -352,6 +521,45 @@ mod tests {
         // K/E = 100/200 = 0.5 > 7/16：缩短，取头部。
         let shortened = code.rate_match(&cw, 200);
         assert_eq!(shortened, y[..200]);
+    }
+
+    #[test]
+    fn scl_list_one_matches_sc() {
+        let code = PolarCode::new(100, 512);
+        let info = payload(100);
+        let cw = code.encode(&info);
+        for noise in [0.0f32, 4.0, 8.0] {
+            let llr: Vec<f32> = cw
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    let base = if b == 0 { 8.0 } else { -8.0 };
+                    base + if (i * 7 + 3) % 5 == 0 {
+                        noise
+                    } else {
+                        -noise
+                    }
+                })
+                .collect();
+            let sc = code.decode_sc(&llr);
+            let scl = code.decode_scl(&llr, 1);
+            assert_eq!(sc, scl, "noise={noise} 时 SCL L=1 与 SC 不一致");
+        }
+    }
+
+    #[test]
+    fn ca_scl_clean_roundtrip() {
+        let code = PolarCode::new(124, 512);
+        let info = payload(100);
+        let cw = code.encode_crc24(&info);
+        let llr: Vec<f32> = cw
+            .iter()
+            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+            .collect();
+        let out = code
+            .decode_scl_crc24(&llr, 8)
+            .expect("干净码字 CRC 应通过");
+        assert_eq!(out, info);
     }
 
     #[test]

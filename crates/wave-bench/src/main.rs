@@ -27,6 +27,7 @@ fn main() {
         "nrber_i8" => nrber_i8(),
         "polar" => polar(),
         "polarber" => polarber(),
+        "polar_list" => polar_list(),
         "nr_batch" => nr_batch(),
         "nr_i8" => nr_i8(),
         "scratch" => scratch_ab(),
@@ -249,6 +250,98 @@ fn nrber_i8() {
                 rounds * code.n()
             );
         }
+    }
+}
+
+fn polar_list() {
+    use wave_core::Rng;
+    use wave_fec::{PolarCode, check_crc24a};
+
+    let (k, n, list) = (100usize, 512usize, 8usize);
+    let code = PolarCode::new(k, n);
+    let crc_code = PolarCode::new(k + 24, n);
+    let mut rng = Rng::new(0x51c1_2345);
+
+    for ebn0_db in [1.5f64, 2.0, 2.5, 3.0] {
+        let ebn0 = 10f64.powf(ebn0_db / 10.0);
+        let rate = k as f64 / n as f64;
+        let sigma = (1.0 / (2.0 * rate * ebn0)).sqrt() as f32;
+        let sigma2 = sigma * sigma;
+        let codewords = 100usize;
+        let mut sc_err = 0usize;
+        let mut scl_err = 0usize;
+        let mut scl_fail = 0usize;
+        let mut ca_err = 0usize;
+        let mut ca_fail = 0usize;
+        let mut ca_sc_err = 0usize;
+        let mut ca_sc_fail = 0usize;
+        let mut scl_time = 0.0f64;
+
+        for _ in 0..codewords {
+            let info: Vec<u8> = (0..k)
+                .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                .collect();
+            let cw = code.encode(&info);
+            let llr: Vec<f32> = cw
+                .iter()
+                .map(|&b| {
+                    let x = if b == 0 { 1.0 } else { -1.0 };
+                    let y = x + sigma * rng.gaussian_f32();
+                    2.0 * y / sigma2
+                })
+                .collect();
+
+            let sc = code.decode_sc(&llr);
+            sc_err += sc.iter().zip(&info).filter(|(a, b)| a != b).count();
+
+            let start = Instant::now();
+            let scl = code.decode_scl(&llr, list);
+            scl_time += start.elapsed().as_secs_f64();
+            scl_err += scl.iter().zip(&info).filter(|(a, b)| a != b).count();
+            if scl != info {
+                scl_fail += 1;
+            }
+
+            let ca_cw = crc_code.encode_crc24(&info);
+            let ca_llr: Vec<f32> = ca_cw
+                .iter()
+                .map(|&b| {
+                    let x = if b == 0 { 1.0 } else { -1.0 };
+                    let y = x + sigma * rng.gaussian_f32();
+                    2.0 * y / sigma2
+                })
+                .collect();
+            if let Some(out) = crc_code.decode_scl_crc24(&ca_llr, list) {
+                ca_err += out.iter().zip(&info).filter(|(a, b)| a != b).count();
+            } else {
+                ca_fail += 1;
+                ca_err += k;
+            }
+
+            // 同一 (k=124,n=512) 码的 SC：CRC 不通过就算整块错。
+            let ca_sc_framed = crc_code.decode_sc(&ca_llr);
+            if check_crc24a(&ca_sc_framed) {
+                ca_sc_err += ca_sc_framed[..k]
+                    .iter()
+                    .zip(&info)
+                    .filter(|(a, b)| a != b)
+                    .count();
+            } else {
+                ca_sc_fail += 1;
+                ca_sc_err += k;
+            }
+        }
+        println!(
+            "polar_list,ebn0_db={ebn0_db:.1},k={k},n={n},list={list},sc_ber={:.3e},scl_ber={:.3e},scl_fer={:.3},ca_sc_ber={:.3e},ca_sc_fer={:.3},ca_scl_ber={:.3e},ca_scl_fer={:.3},us_per_cw_scl={:.0},codewords={codewords}",
+            sc_err as f64 / (codewords * k) as f64,
+            scl_err as f64 / (codewords * k) as f64,
+            scl_fail as f64 / codewords as f64,
+            ca_sc_err as f64 / (codewords * k) as f64,
+            ca_sc_fail as f64 / codewords as f64,
+            ca_err as f64 / (codewords * k) as f64,
+            ca_fail as f64 / codewords as f64,
+            scl_time * 1e6 / codewords as f64
+        );
     }
 }
 

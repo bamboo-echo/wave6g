@@ -8,15 +8,15 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配与软解逆操作）；另含 38.212 Polar（可靠性选位、编码、SC、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 22 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配与软解逆操作）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC24A 的 CA-SCL、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 26 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零 | 7 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 5 测试 |
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 8 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
-**没有做**：LDPC 速率匹配的 limited buffer / filler、码块分段、Polar 的 SCL/CA-SCL
-与 CRC/PC 位、OFDM 的导频/信道估计/同步/均衡、OTFS、GPU 内核、真实 FPGA 比特流。
+**没有做**：LDPC 速率匹配的 limited buffer / filler、码块分段、Polar 的 CRC11/16/PC
+位与早停/fast-SCL、OFDM 的导频/信道估计/同步/均衡、OTFS、GPU 内核、真实 FPGA 比特流。
 见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"。
 
 ## 读数（同机，release）
@@ -63,8 +63,11 @@ BER（Z=384、50 码字、固定种子）：BG1（rate 0.324）在 0.5→1.0 dB 
 
 `(k,n)=(100,512)` 编码 77.8 Mbps、SC 解码 16.9 µs/码字；`(256,1024)` 编码
 101.2 Mbps、SC 32.6 µs。编码与 py3gpp 四组向量逐位一致，速率匹配的重复路径
-也逐位一致。SC 在 2.5 dB 才到 BER=0，明显晚于 LDPC——因为没有 SCL/CA-SCL，
-不是 Polar 的极限。详见 `docs/M1-polar.md`。
+也逐位一致。SC 在 2.5 dB 才到 BER=0；补了 SCL（L=8，1.07 ms/码字）和
+CRC24A 的 CA-SCL 后，k=100 的 BER 在 1.5/2.0 dB 从 3.5e-2/1.2e-2 降到
+6.0e-3/4.4e-3。CA-SCL 在同一个 k=124 码上把 FER 从 36%/28% 压到 2%/3%；
+但相对纯 SCL，24 位 CRC 的开销让短块没有净增益（2% vs 2%）。详见
+`docs/M1-polar.md`。
 
 | Eb/N0 | BER | FER（40 码字） |
 |---:|---:|---:|

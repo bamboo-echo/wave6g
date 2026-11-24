@@ -23,7 +23,22 @@
 ## 解码
 
 `decode_sc` 是标准 SC：递归 `f`/`g`、冻结位判决为 0、叶子决策写入 `u`，
-最后取 `u[info]` 作为 payload。没有 SCL、没有 CRC 辅助、没有 PC 位。
+最后取 `u[info]` 作为 payload。
+
+## SCL / CA-SCL
+
+- `decode_scl(llr, L)`：每条路径持有逐层 `alpha/beta` 和已判决 `u`；叶子处
+  信息位分裂成 0/1 两条，按路径度量 `PM += ln(1+e^{-(1-2b)L})` 排序，截到 `L` 条。
+  冻结位不分裂。
+- `L=1` 与 `decode_sc` 在干净、带噪输入上**逐位一致**（测试覆盖 0/4/8 噪声幅度）。
+- CRC24A（`0x864CFB`）独立成 `crate::crc`；`append_crc24a` 与 py3gpp
+  0.6.0 `nrCRCEncode(..., "24A")` 的 33 位输出逐位一致。
+- `encode_crc24` 编码 `k-24` 位 payload；`decode_scl_crc24` 按度量从小到大
+  返回第一条 CRC 通过的路径，全失败返回 `None`。
+
+SCL 当前不做早停、不做 fast-SCL，叶子分裂时整条路径深拷贝，**1.07 ms/码字**
+（k=100,n=512,L=8），比 SC 的 16.9 µs 慢约 60 倍。这条路径是正确性优先，
+不是吞吐实现。
 
 ## 速率匹配（38.212 5.4.1）
 
@@ -47,6 +62,9 @@
 - `clean_repetition_roundtrip`：编码→重复速率匹配→LLR 恢复→SC，payload 还原。
 - `sc_decodes_clean_codewords`：四组 `(k,n)` 干净码字 SC 全对。
 - `info_positions_are_reliable`：信息位排名全部高于冻结位。
+- `crc24a_matches_py3gpp_vector` / `detects_single_bit_error`：CRC24A 对拍与误检。
+- `scl_list_one_matches_sc`：L=1 与 SC 在干净/带噪输入上逐位一致。
+- `ca_scl_clean_roundtrip`：CRC 编码 → SCL → CRC 选路，payload 还原。
 
 ## 读数（release，本机）
 
@@ -75,12 +93,29 @@
 SC 的瀑布明显晚于同码率 LDPC；这不是 Polar 的极限，是 **SC 不是 SCL/CA-SCL**。
 原始读数 `docs/results-m1-polar-ber.txt`。
 
+## SCL / CA-SCL 读数（100 码字，k=100，n=512，L=8）
+
+| Eb/N0 | SC (k=100) BER | SCL L=8 FER | CA-SCL (k=124) FER | SC+CRC24 同码 FER |
+|---:|---:|---:|---:|---:|
+| 1.5 dB | 3.47e-2 | 0.020 | 0.020 | 0.360 |
+| 2.0 dB | 1.23e-2 | 0.020 | 0.030 | 0.280 |
+| 2.5 dB | 0 | 0 | 0 | 0.090 |
+| 3.0 dB | 0 | 0 | 0 | 0.030 |
+
+CA-SCL 的 BER 不能直接和 SC 比：CRC 拒绝时整块 `k` 位都算错，BER 被 FER
+放大。看 FER：**同一 k=124 码上，CA-SCL 把 FER 从 36%/28%/9%/3% 压到
+2%/3%/0/0**，列表解码确实有用。但相对 k=100 的纯 SCL，24 位 CRC 的开销
+让 1.5/2.0 dB 的 FER 没有改善（2% vs 2%，3% vs 2%）——短块上 CRC 太贵，
+这是负结果，不粉饰。原始读数 `docs/results-m1-polar-list.txt`。
+
 ## 未做 / 边界
 
-- **SC 而非 SCL/CA-SCL**：没有列表解码、没有 CRC 辅助判决、没有 PC 位。
+- **只有 CRC24A**：没有 CRC11/CRC6，也没有 PC 位；CA-SCL 只按 CRC24A 选路。
+- **没有早停 / fast-SCL**：列表固定 L，叶子分裂整条路径深拷贝，1.07 ms/码字
+  （k=100,n=512,L=8），比 SC 慢约 60 倍。
 - **没有输入交织 `iil`**：38.212 5.3.1.1 的 `Π` 交织只在 K<=164 时用，未实现。
 - **没有码字级三角交织**：5.4.1.3 仅上行，未实现。
 - 打孔/缩短只按规范公式实现并用内部边界测试，**没有第三方逐位向量**
   （py3gpp 的速率匹配只支持 `E>=N` 重复）。
 - `n <= 1024`，未做更大码长的分段。
-- 解码器是递归标量实现，未做批量/SIMD。
+- SC/SCL 都是递归标量实现，未做批量/SIMD。
