@@ -106,16 +106,22 @@ impl NrCode {
         }
     }
 
+    /// lifting 大小 `Z`。
+    #[must_use]
+    pub fn z(&self) -> usize {
+        self.z
+    }
+
+    /// 基图行表：每行是 `(列块, 循环移位)`。
+    #[must_use]
+    pub fn parity_rows(&self) -> &[Vec<(usize, u16)>] {
+        &self.rows
+    }
+
     /// 基图。
     #[must_use]
     pub fn base_graph(&self) -> BaseGraph {
         self.bg
-    }
-
-    /// lifting。
-    #[must_use]
-    pub fn z(&self) -> usize {
-        self.z
     }
 
     /// lifting 集下标。

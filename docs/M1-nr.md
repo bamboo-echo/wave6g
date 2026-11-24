@@ -87,10 +87,29 @@
 不能拿来报精细门限；它证明的是解码器在真实 AWGN 下会随 SNR 单调收敛。
 原始读数：`docs/results-m1-nr-ber.txt`。
 
+## AVX2 8 路批解码
+
+`wave-simd::NrAvx2Scratch`：8 条码字做 8 个 f32 lane，逐边做 min1/min2/符号统计，
+工作区一次分配、热路径零分配。输入 8 条长度 `N` 的 LLR，输出 lane-major 比特。
+
+- 与单路 `decode_f32` **逐位一致**：`avx2_matches_scalar_clean`（BG1 z=64）与
+  `avx2_matches_scalar_noisy`（BG2 z=32，确定性带噪 LLR）都比对全部 `N` 位
+  与收敛标志。
+- 批大小固定 8；不是 16 路 i8，也没有做 per-lane 冻结后的消息更新屏蔽。
+
+| 基图 | Z | AVX2 8 路 µs/码字 | 吞吐 | 单路 µs/码字 | 加速 |
+|---|---:|---:|---:|---:|---:|
+| BG1 | 384 | 96.3 | 271.3 Mbps | 478.7 | 5.0× |
+| BG2 | 384 | 61.1 | 326.9 Mbps | 210.0 | 3.4× |
+
+一批 8 条的墙钟是 770 µs（BG1），比单条 484 µs 更慢；**批降的是摊薄成本，
+不是单块延迟**。工作区约 5 MB（post + msgs f32），超出 L2，继续加 lane 会被
+内存带宽吃掉。原始读数 `docs/results-m1-nr-batch.txt`。
+
 ## 未做 / 边界
 
 - **没有做速率匹配的 limited buffer / filler**：`Ncb` 固定为 `N-2Z`，
   BG2 的 filler 位与码块分段未实现；`rate_match` 不接受 `-1` 占位。
 - **BG2 只做 Kb=10**：`Kb=6/8/9` 的分段与 filler bits 未做。
-- 解码器是标量，未做 NR 的 batch / AVX2；z=384 单码字 672 µs，离“高性能”还远。
+- 解码器单路仍是标量；AVX2 只有 8 路 f32 批，没有 16 路 i8。
 - 没有 Polar。

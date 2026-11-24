@@ -26,6 +26,7 @@ fn main() {
         "nrber" => nrber(),
         "polar" => polar(),
         "polarber" => polarber(),
+        "nr_batch" => nr_batch(),
         "scratch" => scratch_ab(),
         "ftn" => ftn(),
         "all" => {
@@ -264,6 +265,62 @@ fn polarber() {
                 failed as f64 / rounds as f64
             );
         }
+    }
+}
+
+fn nr_batch() {
+    use wave_fec::{BaseGraph, NrCode};
+    use wave_simd::{NrAvx2Scratch, NR_BATCH};
+
+    for (bg, z) in [(BaseGraph::Bg1, 384usize), (BaseGraph::Bg2, 384)] {
+        let code = NrCode::new(bg, z);
+        let mut llrs = Vec::new();
+        for b in 0..NR_BATCH {
+            let payload: Vec<u8> = (0..code.k())
+                .map(|i| u8::from((i * 7 + b * 3) % 5 < 2))
+                .collect();
+            let cw = code.encode(&payload);
+            llrs.push(
+                cw.iter()
+                    .map(|&bit| if bit == 0 { 8.0f32 } else { -8.0 })
+                    .collect::<Vec<f32>>(),
+            );
+        }
+
+        let mut scratch = NrAvx2Scratch::new(bg, z);
+        let out = scratch.decode_f32(&llrs, 20);
+        for b in 0..NR_BATCH {
+            let reference = code.decode_f32(&llrs[b], 20);
+            assert_eq!(out.bits_of(b), reference.bits, "批 {b} 与单路不一致");
+        }
+
+        let rounds = 50usize;
+        let start = Instant::now();
+        for _ in 0..rounds {
+            let _ = scratch.decode_f32(&llrs, 20);
+        }
+        let batch = start.elapsed();
+        println!(
+            "nr_batch,avx2,bg={bg:?},z={z},batch={NR_BATCH},rounds={rounds},us_per_batch={:.1},us_per_cw={:.1},nbps={:.1}",
+            batch.as_secs_f64() * 1e6 / rounds as f64,
+            batch.as_secs_f64() * 1e6 / (rounds * NR_BATCH) as f64,
+            (rounds * NR_BATCH * code.n()) as f64 / batch.as_secs_f64() / 1e6
+        );
+
+        let scalar_rounds = 5usize;
+        let start = Instant::now();
+        for _ in 0..scalar_rounds {
+            for llr in &llrs {
+                let _ = code.decode_f32(llr, 20);
+            }
+        }
+        let scalar = start.elapsed();
+        println!(
+            "nr_batch,scalar,bg={bg:?},z={z},rounds={scalar_rounds},us_per_batch={:.1},us_per_cw={:.1},nbps={:.1}",
+            scalar.as_secs_f64() * 1e6 / scalar_rounds as f64,
+            scalar.as_secs_f64() * 1e6 / (scalar_rounds * NR_BATCH) as f64,
+            (scalar_rounds * NR_BATCH * code.n()) as f64 / scalar.as_secs_f64() / 1e6
+        );
     }
 }
 

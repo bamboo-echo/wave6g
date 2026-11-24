@@ -8,6 +8,11 @@
 
 use wave_fec::qc::DecodeResult;
 
+#[cfg(target_arch = "x86_64")]
+mod nr_avx2;
+#[cfg(target_arch = "x86_64")]
+pub use nr_avx2::{NR_BATCH, NrAvx2Scratch, NrOutcome};
+
 /// 后端标识：0 = 标量批解码，1 = AVX2。
 #[must_use]
 pub fn backend() -> u32 {

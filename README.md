@@ -11,7 +11,7 @@
 | `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配）；另含 38.212 Polar（可靠性选位、编码、SC、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 21 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 批句柄；批 16 自动选 AVX2，热路径无分配） | 4 测试 |
-| `wave-simd` | AVX2 16 路 i8 批解码内核，运行时检测，不可用则回退标量 | 3 测试 |
+| `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32 批解码 | 6 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
 **没有做**：LDPC 速率匹配的 limited buffer / filler、码块分段、Polar 的 SCL/CA-SCL
@@ -51,7 +51,9 @@ BER（Z=384、50 码字、固定种子）：BG1（rate 0.324）在 0.5→1.0 dB 
 1.3e-1 掉到 0；BG2（rate 0.192）在 0.0→0.5 dB 之间从 1.8e-1 掉到 0。
 粗粒度瀑布只用于证明解码器在真实 AWGN 下收敛，不报精细门限。
 
-还没做速率匹配的 limited buffer / filler，解码器也还是标量。详见 `docs/M1-nr.md`。
+还没做速率匹配的 limited buffer / filler。单路解码仍是标量；AVX2 8 路批
+把 BG1 z=384 摊到 96.3 µs/码字（271 Mbps，5.0×），但一批 8 条的墙钟 770 µs
+比单条 484 µs 更慢。详见 `docs/M1-nr.md`。
 
 ### 38.212 Polar
 
