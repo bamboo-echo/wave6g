@@ -58,6 +58,12 @@
 
 当前假设无 limited buffer（`Ncb = N-2Z`），也没有 filler 位。
 
+反向 `rate_dematch(llr, E, rv, Qm)` 把 `E` 个 LLR 解交织、按同一 `k0`
+填回长度 `N` 的缓冲：前 `2Z` 打孔位置填 0（擦除），重复到同一位置时 LLR
+相加。闭环测试用 BG1 z=64、`E=1500`、Qm=2，`rate_match → 加 LLR →
+rate_dematch → decode_f32` 恢复全部信息位。这是位置和符号的闭环，不是
+第三方 LLR 向量。
+
 ## 读数（release，本机）
 
 | 基图 | Z | K | N | 码率 | 编码 | 解码 f32（1 轮收敛） |

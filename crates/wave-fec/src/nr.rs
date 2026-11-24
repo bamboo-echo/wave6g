@@ -546,6 +546,41 @@ impl NrCode {
         }
         out
     }
+
+    /// 38.212 5.4.2 的软解速率匹配逆操作。
+    ///
+    /// 输入是 `E` 个 bit LLR（正数判 0），输出长度 `N`：前 `2Z` 打孔位置填 0（
+    /// 擦除），重复到同一循环缓冲位置时 LLR 相加。
+    ///
+    /// # Panics
+    ///
+    /// `llr.len() != out_len`、`rv > 3`、`Qm` 非法或 `out_len % Qm != 0` 时 panic。
+    #[must_use]
+    pub fn rate_dematch(&self, llr: &[f32], out_len: usize, rv: usize, qm: usize) -> Vec<f32> {
+        assert_eq!(llr.len(), out_len, "LLR 长度必须等于 E");
+        assert!(rv <= 3, "rv 只有 0..3");
+        assert!(matches!(qm, 1 | 2 | 4 | 6 | 8), "Qm 不支持 {qm}");
+        assert_eq!(out_len % qm, 0, "E 必须是 Qm 的整数倍");
+
+        let z = self.z;
+        let ncb = self.n - 2 * z;
+        let k0 = match self.bg {
+            BaseGraph::Bg1 => [0, 17, 33, 56][rv] * z,
+            BaseGraph::Bg2 => [0, 13, 25, 43][rv] * z,
+        };
+        let cols = out_len / qm;
+        let mut selected = vec![0.0f32; out_len];
+        for i in 0..qm {
+            for j in 0..cols {
+                selected[i * cols + j] = llr[i + qm * j];
+            }
+        }
+        let mut full = vec![0.0f32; self.n];
+        for (t, &value) in selected.iter().enumerate() {
+            full[2 * z + (t + k0) % ncb] += value;
+        }
+        full
+    }
 }
 
 /// 在 lifting 表里找 `z`，返回 `(i_ls, 表内下标)`。
@@ -798,6 +833,25 @@ mod tests {
             cases += 1;
         }
         assert_eq!(cases, 8, "速率匹配向量条数不对");
+    }
+
+    #[test]
+    fn rate_dematch_roundtrip_decodes() {
+        let code = NrCode::new(BaseGraph::Bg1, 64);
+        let info = info(code.k());
+        let cw = code.encode(&info);
+        let e_len = 1500usize;
+        let matched = code.rate_match(&cw, e_len, 0, 2);
+        let llr: Vec<f32> = matched
+            .iter()
+            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+            .collect();
+        let full = code.rate_dematch(&llr, e_len, 0, 2);
+        assert_eq!(full.len(), code.n());
+        assert_eq!(full[..2 * code.z()], vec![0.0; 2 * code.z()]);
+        let out = code.decode_f32(&full, 30);
+        assert!(out.converged);
+        assert_eq!(&out.bits[..code.k()], &info[..]);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配）；另含 38.212 Polar（可靠性选位、编码、SC、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 21 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、通用分层 min-sum 解码、5.4.2 速率匹配与软解逆操作）；另含 38.212 Polar（可靠性选位、编码、SC、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 22 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零 | 7 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 5 测试 |
