@@ -1,0 +1,5 @@
+scratch,trial=0,alloc_us_per_cw=0.666,scratch_us_per_cw=0.410,sink=3520
+scratch,trial=1,alloc_us_per_cw=0.664,scratch_us_per_cw=0.410,sink=6720
+scratch,trial=2,alloc_us_per_cw=0.660,scratch_us_per_cw=0.408,sink=9920
+scratch,trial=3,alloc_us_per_cw=0.659,scratch_us_per_cw=0.405,sink=13120
+scratch,trial=4,alloc_us_per_cw=0.653,scratch_us_per_cw=0.408,sink=16320

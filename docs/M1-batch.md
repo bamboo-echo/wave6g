@@ -45,17 +45,33 @@
 
 | 场景 | µs/码字 | Mbps | 相对单路 |
 |---|---:|---:|---:|
-| 干净 1 轮收敛 | 0.64–0.69 | 372–399 | 6.5–8.1× |
+| 干净 1 轮收敛（每次新建工作区） | 0.64–0.69 | 372–399 | 6.5–8.1× |
+| 干净 1 轮收敛（复用 scratch） | **0.408–0.410** | **约 625** | **约 10.5×** |
 | 垃圾 LLR 强制 20 轮 | 2.85–3.22 | 79–90 | — |
 
-**延迟边界**：16 路批的墙钟是 `16 × 0.65 ≈ 10.4 µs`，单路解码是 4.5 µs。批处理提高的是吞吐、降低的是摊薄成本；只有一块要解时，等批反而更慢。低延迟场景应走单路或小批，并用早停砍迭代。
+## 零分配 scratch
+
+`wave_fec::BatchScratch::new(B)` 一次分配；`decode_i8(&llrs, iters)` 只写既有缓冲，返回借用视图 `BatchOutcome`（`bits_of(b)`、`converged`、`iterations`），不再复制判决比特。
+`wave_simd::Avx2Scratch::new()` 同理，固定 16 路。
+
+交替 A/B（同一进程、干净码字、5 轮，3 次进程）：
+
+| 路径 | µs/码字 |
+|---|---:|
+| 每次新建（分配 + 复制结果） | 0.653–0.672（一次异常 1.43） |
+| 复用 scratch | 0.408–0.419 |
+
+差距约 **0.25 µs/码字（38%）**；分配路径的 1.43 异常说明 allocator/系统噪声会直接进尾延迟，复用路径没有这个口子。
+
+**延迟边界**：16 路批的墙钟，复用路径约 `16 × 0.41 ≈ 6.6 µs`，分配路径约 10.6 µs；单路解码仍是 4.5 µs。批处理提高吞吐、降低摊薄成本；只有一块要解时，等批反而更慢。低延迟场景应走单路或小批，并用早停砍迭代。
 
 ## 复算
 
 ```powershell
 cd D:\KF\wave6g
 $env:CARGO_TARGET_DIR='F:\cargo-target-wave6g'
+cargo run --release -p wave-bench -- scratch   # 分配 vs 复用 A/B
 cargo run --release -p wave-bench -- ldpc
 ```
 
-原始读数：`docs/results-m1-batch-1.txt` … `-3.txt`（标量批）、`docs/results-m1-avx2-1.txt` … `-3.txt`（AVX2）。
+原始读数：`docs/results-m1-batch-1.txt` … `-3.txt`（标量批）、`docs/results-m1-avx2-1.txt` … `-3.txt`（AVX2）、`docs/results-m1-scratch-ab-1.txt` … `-3.txt`（交替 A/B）。

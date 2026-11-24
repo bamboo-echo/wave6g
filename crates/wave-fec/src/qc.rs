@@ -378,7 +378,195 @@ pub fn decode_batch_f32(llrs: &[Vec<f32>], iters: usize) -> Vec<DecodeResult> {
         .collect()
 }
 
-/// 批量定点解码：i8 消息、i16 后验，布局与浮点批处理相同。
+/// 批解码的可复用工作区：构造时一次分配，之后解码热路径不再分配。
+///
+/// 布局：后验 `post[v * B + b]`、消息 `msgs[r][e * B + b]`、判决 `bits[b * N + v]`。
+pub struct BatchScratch {
+    batch: usize,
+    post: Vec<i16>,
+    msgs: Vec<Vec<i8>>,
+    bits: Vec<u8>,
+    converged: Vec<bool>,
+    min1: Vec<i16>,
+    min2: Vec<i16>,
+    idx1: Vec<usize>,
+    negatives: Vec<usize>,
+    sign_all: Vec<i16>,
+}
+
+/// 一次批解码的结果视图，借自 [`BatchScratch`]，不复制判决比特。
+pub struct BatchOutcome<'a> {
+    /// 实际用掉的迭代数（全部提前收敛时小于上限）。
+    pub iterations: usize,
+    /// 批大小。
+    pub batch: usize,
+    /// 每条码字是否收敛。
+    pub converged: &'a [bool],
+    /// 判决比特，按 `b * N + v` 存放。
+    pub bits: &'a [u8],
+}
+
+impl BatchOutcome<'_> {
+    /// 取第 `b` 条码字的 `N` 个判决比特。
+    ///
+    /// # Panics
+    ///
+    /// `b >= batch` 时 panic。
+    #[must_use]
+    pub fn bits_of(&self, b: usize) -> &[u8] {
+        assert!(b < self.batch);
+        &self.bits[b * N..(b + 1) * N]
+    }
+
+    /// 是否整批收敛。
+    #[must_use]
+    pub fn all_converged(&self) -> bool {
+        self.converged.iter().all(|&c| c)
+    }
+}
+
+impl BatchScratch {
+    /// 按批大小预分配。
+    ///
+    /// # Panics
+    ///
+    /// `batch == 0` 时 panic。
+    #[must_use]
+    pub fn new(batch: usize) -> Self {
+        assert!(batch > 0, "批不能为空");
+        let rows = rows();
+        Self {
+            batch,
+            post: vec![0i16; N * batch],
+            msgs: rows.iter().map(|row| vec![0i8; row.len() * batch]).collect(),
+            bits: vec![0u8; N * batch],
+            converged: vec![false; batch],
+            min1: vec![i16::MAX; batch],
+            min2: vec![i16::MAX; batch],
+            idx1: vec![0usize; batch],
+            negatives: vec![0usize; batch],
+            sign_all: vec![1i16; batch],
+        }
+    }
+
+    /// 批大小。
+    #[must_use]
+    pub fn batch(&self) -> usize {
+        self.batch
+    }
+
+    /// 在既有工作区上解码一批 i8 LLR，热路径零分配。
+    ///
+    /// # Panics
+    ///
+    /// `llrs.len()` 与构造时的批大小不一致、或任一条 LLR 长度不是 `N` 时 panic。
+    pub fn decode_i8(&mut self, llrs: &[Vec<i8>], iters: usize) -> BatchOutcome<'_> {
+        let batch = self.batch;
+        assert_eq!(llrs.len(), batch, "批大小与工作区不一致");
+        for llr in llrs {
+            assert_eq!(llr.len(), N);
+        }
+        let rows = rows();
+
+        self.post.fill(0);
+        for (b, llr) in llrs.iter().enumerate() {
+            for v in 0..N {
+                self.post[v * batch + b] = i16::from(llr[v]);
+            }
+        }
+        for row in &mut self.msgs {
+            row.fill(0);
+        }
+        self.bits.fill(0);
+        self.converged.fill(false);
+        let mut used = iters;
+
+        for it in 0..iters {
+            for (r, row) in rows.iter().enumerate() {
+                self.min1.fill(i16::MAX);
+                self.min2.fill(i16::MAX);
+                self.idx1.fill(0);
+                self.negatives.fill(0);
+
+                {
+                    let mrow = &self.msgs[r];
+                    for (e, &v) in row.iter().enumerate() {
+                        for b in 0..batch {
+                            let ext =
+                                self.post[v * batch + b] - i16::from(mrow[e * batch + b]);
+                            if ext < 0 {
+                                self.negatives[b] += 1;
+                            }
+                            let mag = ext.abs();
+                            if mag < self.min1[b] {
+                                self.min2[b] = self.min1[b];
+                                self.min1[b] = mag;
+                                self.idx1[b] = e;
+                            } else if mag < self.min2[b] {
+                                self.min2[b] = mag;
+                            }
+                        }
+                    }
+                }
+
+                for b in 0..batch {
+                    self.sign_all[b] = if self.negatives[b] % 2 == 1 { -1 } else { 1 };
+                }
+
+                let mrow = &mut self.msgs[r];
+                for (e, &v) in row.iter().enumerate() {
+                    for b in 0..batch {
+                        let old = mrow[e * batch + b];
+                        let ext = self.post[v * batch + b] - i16::from(old);
+                        let sign_ext = if ext < 0 { -1i16 } else { 1 };
+                        let mag = if self.idx1[b] == e {
+                            self.min2[b]
+                        } else {
+                            self.min1[b]
+                        };
+                        let signed = (self.sign_all[b] * sign_ext * mag).clamp(-127, 127);
+                        #[allow(clippy::cast_possible_truncation)]
+                        let new = signed as i8;
+                        self.post[v * batch + b] =
+                            (self.post[v * batch + b] + i16::from(new) - i16::from(old))
+                                .clamp(-2048, 2048);
+                        mrow[e * batch + b] = new;
+                    }
+                }
+            }
+
+            let mut all_done = true;
+            for b in 0..batch {
+                if self.converged[b] {
+                    continue;
+                }
+                for v in 0..N {
+                    self.bits[b * N + v] = u8::from(self.post[v * batch + b] < 0);
+                }
+                if syndrome_ok(&self.bits[b * N..(b + 1) * N]) {
+                    self.converged[b] = true;
+                } else {
+                    all_done = false;
+                }
+            }
+            if all_done {
+                used = it + 1;
+                break;
+            }
+        }
+
+        BatchOutcome {
+            iterations: used,
+            batch,
+            converged: &self.converged,
+            bits: &self.bits,
+        }
+    }
+}
+
+/// 批量定点解码：i8 消息、i16 后验；内部复用一份 [`BatchScratch`]。
+///
+/// 热路径零分配的版本用 [`BatchScratch::decode_i8`]。
 ///
 /// # Panics
 ///
@@ -386,114 +574,15 @@ pub fn decode_batch_f32(llrs: &[Vec<f32>], iters: usize) -> Vec<DecodeResult> {
 #[must_use]
 pub fn decode_batch_i8(llrs: &[Vec<i8>], iters: usize) -> Vec<DecodeResult> {
     assert!(!llrs.is_empty(), "批不能为空");
-    let batch = llrs.len();
-    for llr in llrs {
-        assert_eq!(llr.len(), N);
-    }
-    let rows = rows();
-
-    let mut post = vec![0i16; N * batch];
-    for (b, llr) in llrs.iter().enumerate() {
-        for v in 0..N {
-            post[v * batch + b] = i16::from(llr[v]);
-        }
-    }
-    let mut msgs: Vec<Vec<i8>> = rows
-        .iter()
-        .map(|row| vec![0i8; row.len() * batch])
-        .collect();
-    let mut bits = vec![0u8; N * batch];
-    let mut converged = vec![false; batch];
-    let mut used = iters;
-
-    let mut min1 = vec![i16::MAX; batch];
-    let mut min2 = vec![i16::MAX; batch];
-    let mut idx1 = vec![0usize; batch];
-    let mut negatives = vec![0usize; batch];
-    let mut sign_all = vec![1i16; batch];
-
-    for it in 0..iters {
-        for (r, row) in rows.iter().enumerate() {
-            for value in &mut min1 {
-                *value = i16::MAX;
-            }
-            for value in &mut min2 {
-                *value = i16::MAX;
-            }
-            for value in &mut idx1 {
-                *value = 0;
-            }
-            for value in &mut negatives {
-                *value = 0;
-            }
-
-            {
-                let mrow = &msgs[r];
-                for (e, &v) in row.iter().enumerate() {
-                    for b in 0..batch {
-                        let ext = post[v * batch + b] - i16::from(mrow[e * batch + b]);
-                        if ext < 0 {
-                            negatives[b] += 1;
-                        }
-                        let mag = ext.abs();
-                        if mag < min1[b] {
-                            min2[b] = min1[b];
-                            min1[b] = mag;
-                            idx1[b] = e;
-                        } else if mag < min2[b] {
-                            min2[b] = mag;
-                        }
-                    }
-                }
-            }
-
-            for b in 0..batch {
-                sign_all[b] = if negatives[b] % 2 == 1 { -1 } else { 1 };
-            }
-
-            let mrow = &mut msgs[r];
-            for (e, &v) in row.iter().enumerate() {
-                for b in 0..batch {
-                    let old = mrow[e * batch + b];
-                    let ext = post[v * batch + b] - i16::from(old);
-                    let sign_ext = if ext < 0 { -1i16 } else { 1 };
-                    let mag = if idx1[b] == e { min2[b] } else { min1[b] };
-                    let signed = (sign_all[b] * sign_ext * mag).clamp(-127, 127);
-                    #[allow(clippy::cast_possible_truncation)]
-                    let new = signed as i8;
-                    post[v * batch + b] =
-                        (post[v * batch + b] + i16::from(new) - i16::from(old))
-                            .clamp(-2048, 2048);
-                    mrow[e * batch + b] = new;
-                }
-            }
-        }
-
-        let mut all_done = true;
-        for b in 0..batch {
-            if converged[b] {
-                continue;
-            }
-            for v in 0..N {
-                bits[b * N + v] = u8::from(post[v * batch + b] < 0);
-            }
-            if syndrome_ok(&bits[b * N..(b + 1) * N]) {
-                converged[b] = true;
-            } else {
-                all_done = false;
-            }
-        }
-        if all_done {
-            used = it + 1;
-            break;
-        }
-    }
-
+    let mut scratch = BatchScratch::new(llrs.len());
+    let outcome = scratch.decode_i8(llrs, iters);
+    let batch = outcome.batch;
+    let iterations = outcome.iterations;
     (0..batch)
         .map(|b| DecodeResult {
-            bits: bits[b * N..(b + 1) * N].to_vec(),
-            iterations: used,
-            converged: converged[b],
+            bits: outcome.bits_of(b).to_vec(),
+            iterations,
+            converged: outcome.converged[b],
         })
         .collect()
 }
@@ -568,6 +657,35 @@ mod tests {
         for b in 0..batch {
             let single = decode_f32(&llrs[b], 30);
             assert_eq!(batched[b].bits, single.bits, "第 {b} 条浮点批解码不一致");
+        }
+    }
+
+    #[test]
+    fn scratch_reuse_matches_fresh_batch() {
+        let mut rng = Rng::new(17);
+        let batch = 16usize;
+        let mut scratch = BatchScratch::new(batch);
+        for round in 0..2 {
+            let mut llrs = Vec::with_capacity(batch);
+            for _ in 0..batch {
+                let u = random_bits(K, &mut rng);
+                let cw = encode(&u);
+                llrs.push(
+                    cw.iter()
+                        .map(|&bit| if bit == 0 { 14i8 } else { -14 })
+                        .collect::<Vec<i8>>(),
+                );
+            }
+            let outcome = scratch.decode_i8(&llrs, 20);
+            let reference = decode_batch_i8(&llrs, 20);
+            for b in 0..batch {
+                assert_eq!(
+                    outcome.bits_of(b),
+                    &reference[b].bits[..],
+                    "第 {round} 轮第 {b} 条 scratch 与新建路径不一致"
+                );
+            }
+            assert!(outcome.all_converged());
         }
     }
 

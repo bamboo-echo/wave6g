@@ -11,9 +11,10 @@
 use std::time::Instant;
 
 use wave_core::{Complex32, Rng, add_awgn};
-use wave_simd::decode_batch_i8_fast;
+use wave_simd::{Avx2Scratch, decode_batch_i8_fast};
 use wave_fec::{
-    K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate, syndrome_ok,
+    BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8, encode, rate,
+    syndrome_ok,
 };
 use wave_ftn::{AMP, FtnConfig, bit_errors, cancel_isi, correlate, modulate};
 
@@ -21,6 +22,7 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
     match mode.as_str() {
         "ldpc" => ldpc(),
+        "scratch" => scratch_ab(),
         "ftn" => ftn(),
         "all" => {
             ldpc();
@@ -30,6 +32,53 @@ fn main() {
             eprintln!("未知模式 {other}，可选 ldpc / ftn / all");
             std::process::exit(2);
         }
+    }
+}
+
+fn scratch_ab() {
+    let info: Vec<u8> = (0..K).map(|i| ((i * 7 + 3) % 5 < 2) as u8).collect();
+    let codeword = encode(&info);
+    assert!(syndrome_ok(&codeword));
+    let clean_i8: Vec<i8> = codeword
+        .iter()
+        .map(|&bit| if bit == 0 { 16 } else { -16 })
+        .collect();
+    let batch = 16usize;
+    let llrs: Vec<Vec<i8>> = (0..batch).map(|_| clean_i8.clone()).collect();
+    let rounds = 100usize;
+
+    let mut scratch = Avx2Scratch::new();
+    let mut sink = 0usize;
+    for _ in 0..10 {
+        let out = scratch.decode_i8(&llrs, 20);
+        sink += out.converged.iter().filter(|&&c| c).count();
+    }
+    for _ in 0..10 {
+        let res = decode_batch_i8_fast(&llrs, 20);
+        sink += res.iter().filter(|r| r.converged).count();
+    }
+
+    for trial in 0..5 {
+        let start = Instant::now();
+        for _ in 0..rounds {
+            let res = decode_batch_i8_fast(&llrs, 20);
+            sink += res.iter().filter(|r| r.converged).count();
+        }
+        let alloc = start.elapsed();
+
+        let start = Instant::now();
+        for _ in 0..rounds {
+            let out = scratch.decode_i8(&llrs, 20);
+            sink += out.converged.iter().filter(|&&c| c).count();
+        }
+        let reuse = start.elapsed();
+
+        let codewords = rounds * batch;
+        println!(
+            "scratch,trial={trial},alloc_us_per_cw={:.3},scratch_us_per_cw={:.3},sink={sink}",
+            alloc.as_secs_f64() * 1e6 / codewords as f64,
+            reuse.as_secs_f64() * 1e6 / codewords as f64
+        );
     }
 }
 
@@ -156,6 +205,48 @@ fn ldpc() {
         println!(
             "ldpc,decode_i8_avx2_batch16_forced20,codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},iters={used}",
             dec.as_secs_f64() * 1e6 / codewords as f64
+        );
+    }
+
+    {
+        let batch = 16usize;
+        let llrs: Vec<Vec<i8>> = (0..batch).map(|_| clean_i8.clone()).collect();
+        let rounds = (decode_rounds / batch).max(1);
+        let mut scratch = Avx2Scratch::new();
+        let start = Instant::now();
+        let mut total_converged = 0usize;
+        for _ in 0..rounds {
+            let outcome = scratch.decode_i8(&llrs, 20);
+            total_converged += outcome.converged.iter().filter(|&&c| c).count();
+        }
+        let dec = start.elapsed();
+        let codewords = rounds * batch;
+        let mbps = (codewords * N) as f64 / dec.as_secs_f64() / 1e6;
+        println!(
+            "ldpc,decode_i8_avx2_batch16_scratch,codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},speedup={:.2},converged={total_converged}",
+            dec.as_secs_f64() * 1e6 / codewords as f64,
+            mbps / single_i8_mbps
+        );
+    }
+
+    {
+        let batch = 16usize;
+        let llrs: Vec<Vec<i8>> = (0..batch).map(|_| clean_i8.clone()).collect();
+        let rounds = (decode_rounds / batch).max(1);
+        let mut scratch = BatchScratch::new(batch);
+        let start = Instant::now();
+        let mut total_converged = 0usize;
+        for _ in 0..rounds {
+            let outcome = scratch.decode_i8(&llrs, 20);
+            total_converged += outcome.converged.iter().filter(|&&c| c).count();
+        }
+        let dec = start.elapsed();
+        let codewords = rounds * batch;
+        let mbps = (codewords * N) as f64 / dec.as_secs_f64() / 1e6;
+        println!(
+            "ldpc,decode_i8_batch16_scratch,codewords={codewords},us_per_cw={:.2},mbps={mbps:.2},speedup={:.2},converged={total_converged}",
+            dec.as_secs_f64() * 1e6 / codewords as f64,
+            mbps / single_i8_mbps
         );
     }
 

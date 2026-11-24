@@ -1,0 +1,17 @@
+ldpc,encode,codewords=20000,us_per_cw=0.38,mbps=679.96,sink=0
+ldpc,decode_f32,codewords=1000,us_per_cw=4.56,mbps=56.08,converged=1000
+ldpc,decode_i8,codewords=1000,us_per_cw=4.49,mbps=57.02,converged=1000
+ldpc,decode_f32_batch8,codewords=1000,us_per_cw=2.20,mbps=116.15,speedup=2.07,converged=1000
+ldpc,decode_f32_batch16,codewords=992,us_per_cw=3.21,mbps=79.66,speedup=1.42,converged=992
+ldpc,decode_i8_avx2_batch16,codewords=992,us_per_cw=0.70,mbps=363.67,speedup=6.38,backend=1,converged=992
+ldpc,decode_i8_avx2_batch16_forced20,codewords=1600,us_per_cw=4.20,mbps=60.93,iters=20
+ldpc,decode_i8_avx2_batch16_scratch,codewords=992,us_per_cw=0.42,mbps=611.05,speedup=10.72,converged=992
+ldpc,decode_i8_batch16_scratch,codewords=992,us_per_cw=6.38,mbps=40.09,speedup=0.70,converged=992
+ldpc,decode_i8_batch8,codewords=1000,us_per_cw=3.00,mbps=85.32,speedup=1.50,converged=1000
+ldpc,decode_i8_batch16,codewords=992,us_per_cw=2.60,mbps=98.48,speedup=1.73,converged=992
+ldpc,decode_i8_batch32,codewords=992,us_per_cw=2.95,mbps=86.88,speedup=1.52,converged=992
+ldpc,snr_ebn0_db,ber,fer,codewords
+ldpc,2.0,0.00762,0.2500,40
+ldpc,3.0,0.00020,0.0250,40
+ldpc,4.0,0.00000,0.0000,40
+ldpc,5.0,0.00000,0.0000,40
