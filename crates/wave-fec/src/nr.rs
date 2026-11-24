@@ -1,0 +1,511 @@
+//! 5G NR（3GPP TS 38.212）QC-LDPC：BG1 / BG2 基图与结构化编码。
+//!
+//! 这里只做**编码 + 校验**，码字是完整的 `nb * Z` 比特（尚未做速率匹配与
+//! 前 2Z 系统位打孔）。基图移位系数由 `nr_tables` 提供，生成脚本见
+//! `tools/gen_nr_tables.py`。
+//!
+//! 编码用的是 38.212 的 RU 结构：前 4 个校验块由 4×4 校验核解出，其余
+//! 校验块按行回代。没有做 4Z×4Z 通用矩阵求逆。
+
+use crate::nr_tables::{BG1_ENTRIES, BG2_ENTRIES, NrEntry};
+use crate::qc::DecodeResult;
+
+/// lifting 集（38.212 表 5.3.2-1）。
+pub const LIFTING_SETS: [&[u16]; 8] = [
+    &[2, 4, 8, 16, 32, 64, 128, 256],
+    &[3, 6, 12, 24, 48, 96, 192, 384],
+    &[5, 10, 20, 40, 80, 160, 320],
+    &[7, 14, 28, 56, 112, 224],
+    &[9, 18, 36, 72, 144, 288],
+    &[11, 22, 44, 88, 176, 352],
+    &[13, 26, 52, 104, 208],
+    &[15, 30, 60, 120, 240],
+];
+
+/// 基图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseGraph {
+    /// BG1：46×68，Kb=22。
+    Bg1,
+    /// BG2：42×52，Kb=10（本切片只做最大 Kb）。
+    Bg2,
+}
+
+impl BaseGraph {
+    /// 基图行数。
+    #[must_use]
+    pub fn rows(self) -> usize {
+        match self {
+            Self::Bg1 => 46,
+            Self::Bg2 => 42,
+        }
+    }
+
+    /// 基图列数。
+    #[must_use]
+    pub fn cols(self) -> usize {
+        match self {
+            Self::Bg1 => 68,
+            Self::Bg2 => 52,
+        }
+    }
+
+    /// 系统块列数 `Kb`。
+    #[must_use]
+    pub fn kb(self) -> usize {
+        match self {
+            Self::Bg1 => 22,
+            Self::Bg2 => 10,
+        }
+    }
+
+    fn entries(self) -> &'static [NrEntry] {
+        match self {
+            Self::Bg1 => BG1_ENTRIES,
+            Self::Bg2 => BG2_ENTRIES,
+        }
+    }
+}
+
+/// 一个给定基图和 lifting 的 NR LDPC 码。
+pub struct NrCode {
+    bg: BaseGraph,
+    z: usize,
+    i_ls: usize,
+    k: usize,
+    n: usize,
+    rows: Vec<Vec<(usize, u16)>>,
+}
+
+impl NrCode {
+    /// 按基图和 lifting `z` 构造；`z` 必须属于 38.212 的 51 个 lifting 值。
+    ///
+    /// # Panics
+    ///
+    /// `z` 不在 lifting 表里时 panic。
+    #[must_use]
+    pub fn new(bg: BaseGraph, z: usize) -> Self {
+        let (i_ls, _) = find_lifting(z).unwrap_or_else(|| {
+            panic!("lifting z={z} 不在 38.212 表 5.3.2-1 中");
+        });
+        let kb = bg.kb();
+        let mut rows: Vec<Vec<(usize, u16)>> = vec![Vec::new(); bg.rows()];
+        for e in bg.entries() {
+            let s = e.shifts[i_ls];
+            if s >= 0 {
+                rows[usize::from(e.row)].push((usize::from(e.col), s as u16));
+            }
+        }
+        Self {
+            bg,
+            z,
+            i_ls,
+            k: kb * z,
+            n: bg.cols() * z,
+            rows,
+        }
+    }
+
+    /// 基图。
+    #[must_use]
+    pub fn base_graph(&self) -> BaseGraph {
+        self.bg
+    }
+
+    /// lifting。
+    #[must_use]
+    pub fn z(&self) -> usize {
+        self.z
+    }
+
+    /// lifting 集下标。
+    #[must_use]
+    pub fn i_ls(&self) -> usize {
+        self.i_ls
+    }
+
+    /// 信息位长度。
+    #[must_use]
+    pub fn k(&self) -> usize {
+        self.k
+    }
+
+    /// 码字长度（未速率匹配）。
+    #[must_use]
+    pub fn n(&self) -> usize {
+        self.n
+    }
+
+    /// 码率 `K / N`。
+    #[must_use]
+    pub fn rate(&self) -> f32 {
+        self.k as f32 / self.n as f32
+    }
+
+    /// 编码：`info` 长度 `K`，返回长度 `N` 的系统码字。
+    ///
+    /// # Panics
+    ///
+    /// `info.len() != K` 时 panic。
+    #[must_use]
+    pub fn encode(&self, info: &[u8]) -> Vec<u8> {
+        assert_eq!(info.len(), self.k, "信息位长度必须是 K");
+        let z = self.z;
+        let kb = self.bg.kb();
+        let mut cw = vec![0u8; self.n];
+        cw[..self.k].copy_from_slice(info);
+
+        // 前 4 个校验块：先按信息列累积，再解 4×4 校验核。
+        let mut a = [vec![0u8; z], vec![0u8; z], vec![0u8; z], vec![0u8; z]];
+        for (r, acc) in a.iter_mut().enumerate() {
+            for &(c, s) in &self.rows[r] {
+                if c < kb {
+                    xor_shift(acc, &cw[c * z..(c + 1) * z], s);
+                }
+            }
+        }
+        let core = self.solve_core(&a);
+        for (i, block) in core.iter().enumerate() {
+            let start = (kb + i) * z;
+            cw[start..start + z].copy_from_slice(block);
+        }
+
+        // 其余校验块：每行一个单位校验列，按行回代。
+        for r in 4..self.bg.rows() {
+            let mut p = vec![0u8; z];
+            let mut identity = false;
+            for &(c, s) in &self.rows[r] {
+                if c == kb + r {
+                    identity = true;
+                    continue;
+                }
+                assert!(
+                    c < kb + r,
+                    "BG 行 {r} 引用了尚未计算的校验块 {c}，违反下三角结构"
+                );
+                xor_shift(&mut p, &cw[c * z..(c + 1) * z], s);
+            }
+            assert!(identity, "BG 行 {r} 缺少单位校验列");
+            let start = (kb + r) * z;
+            cw[start..start + z].copy_from_slice(&p);
+        }
+        cw
+    }
+
+    fn solve_core(&self, a: &[Vec<u8>; 4]) -> [Vec<u8>; 4] {
+        let z = self.z;
+        let sum = {
+            let mut s = a[0].clone();
+            for block in &a[1..] {
+                for (dst, src) in s.iter_mut().zip(block) {
+                    *dst ^= *src;
+                }
+            }
+            s
+        };
+        let bg1_special = self.bg == BaseGraph::Bg1 && self.i_ls == 6;
+        let bg2_special = self.bg == BaseGraph::Bg2 && (self.i_ls == 3 || self.i_ls == 7);
+        let p0 = match self.bg {
+            BaseGraph::Bg1 => {
+                if bg1_special {
+                    // BG1 的 lifting 集 6：行 1 有 105 的额外移位。
+                    shift(&sum, neg_shift(105, z))
+                } else {
+                    sum
+                }
+            }
+            BaseGraph::Bg2 => {
+                if bg2_special {
+                    sum
+                } else {
+                    shift(&sum, u16::try_from(z - 1).expect("z 在 384 以内"))
+                }
+            }
+        };
+        let mut p1 = a[0].clone();
+        let p1_shift = if bg1_special {
+            0
+        } else if bg2_special {
+            1
+        } else if self.bg == BaseGraph::Bg1 {
+            1
+        } else {
+            0
+        };
+        if p1_shift == 0 {
+            xor_into(&mut p1, &p0);
+        } else {
+            xor_shift(&mut p1, &p0, 1);
+        }
+        let mut p2 = a[1].clone();
+        xor_into(&mut p2, &p1);
+        if self.bg == BaseGraph::Bg1 {
+            if bg1_special {
+                xor_shift(&mut p2, &p0, 105);
+            } else {
+                xor_into(&mut p2, &p0);
+            }
+        }
+        let p3 = if self.bg == BaseGraph::Bg1 {
+            let mut p3 = a[2].clone();
+            xor_into(&mut p3, &p2);
+            p3
+        } else {
+            let mut p3 = a[3].clone();
+            if bg2_special {
+                xor_shift(&mut p3, &p0, 1);
+            } else {
+                xor_into(&mut p3, &p0);
+            }
+            p3
+        };
+        [p0, p1, p2, p3]
+    }
+
+    /// 校验：对完整码字逐行验证 `H · c = 0`。
+    ///
+    /// # Panics
+    ///
+    /// `cw.len() != N` 时 panic。
+    #[must_use]
+    pub fn syndrome_ok(&self, cw: &[u8]) -> bool {
+        assert_eq!(cw.len(), self.n);
+        let z = self.z;
+        let mut acc = vec![0u8; z];
+        for row in &self.rows {
+            acc.fill(0);
+            for &(c, s) in row {
+                xor_shift(&mut acc, &cw[c * z..(c + 1) * z], s);
+            }
+            if acc.iter().any(|&b| b != 0) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 浮点分层归一化 min-sum 解码，闭集到 `N` 比特。
+    ///
+    /// # Panics
+    ///
+    /// `llr.len() != N` 时 panic。
+    #[must_use]
+    pub fn decode_f32(&self, llr: &[f32], iters: usize) -> DecodeResult {
+        const ALPHA: f32 = 0.8;
+        assert_eq!(llr.len(), self.n);
+        let z = self.z;
+        let mut post = llr.to_vec();
+        let mut msgs: Vec<Vec<f32>> = self
+            .rows
+            .iter()
+            .map(|row| vec![0.0f32; row.len() * z])
+            .collect();
+        let mut bits = vec![0u8; self.n];
+        let mut used = iters;
+        let mut converged = false;
+
+        for it in 0..iters {
+            for (r, row) in self.rows.iter().enumerate() {
+                let mut min1 = vec![f32::INFINITY; z];
+                let mut min2 = vec![f32::INFINITY; z];
+                let mut idx1 = vec![0usize; z];
+                let mut negatives = vec![0usize; z];
+
+                {
+                    let mrow = &msgs[r];
+                    for (e, &(c, s)) in row.iter().enumerate() {
+                        let base = c * z;
+                        // 该块的循环移位：消息边连到变量 (base + (k + s) % z)。
+                        for k in 0..z {
+                            let v = base + (k + usize::from(s)) % z;
+                            let ext = post[v] - mrow[e * z + k];
+                            if ext < 0.0 {
+                                negatives[k] += 1;
+                            }
+                            let mag = ext.abs();
+                            if mag < min1[k] {
+                                min2[k] = min1[k];
+                                min1[k] = mag;
+                                idx1[k] = e;
+                            } else if mag < min2[k] {
+                                min2[k] = mag;
+                            }
+                        }
+                    }
+                }
+
+                let mut sign_all = vec![1.0f32; z];
+                for k in 0..z {
+                    if negatives[k] % 2 == 1 {
+                        sign_all[k] = -1.0;
+                    }
+                }
+
+                let mrow = &mut msgs[r];
+                for (e, &(c, s)) in row.iter().enumerate() {
+                    let base = c * z;
+                    for k in 0..z {
+                        let v = base + (k + usize::from(s)) % z;
+                        let slot = e * z + k;
+                        let old = mrow[slot];
+                        let ext = post[v] - old;
+                        let sign_ext = if ext < 0.0 { -1.0 } else { 1.0 };
+                        let mag = if idx1[k] == e { min2[k] } else { min1[k] };
+                        let new = ALPHA * sign_all[k] * sign_ext * mag;
+                        post[v] += new - old;
+                        mrow[slot] = new;
+                    }
+                }
+            }
+
+            for v in 0..self.n {
+                bits[v] = u8::from(post[v] < 0.0);
+            }
+            if self.syndrome_ok(&bits) {
+                used = it + 1;
+                converged = true;
+                break;
+            }
+        }
+
+        DecodeResult {
+            bits,
+            iterations: used,
+            converged,
+        }
+    }
+}
+
+/// 在 lifting 表里找 `z`，返回 `(i_ls, 表内下标)`。
+#[must_use]
+pub fn find_lifting(z: usize) -> Option<(usize, usize)> {
+    LIFTING_SETS.iter().enumerate().find_map(|(i_ls, set)| {
+        set.iter()
+            .position(|&v| usize::from(v) == z)
+            .map(|idx| (i_ls, idx))
+    })
+}
+
+/// 按 38.212 选 lifting：返回满足 `Kb * Z >= k` 的最小 Z。
+///
+/// # Panics
+///
+/// `k` 超过该基图最大信息位时 panic。
+#[must_use]
+pub fn select_lifting(bg: BaseGraph, k: usize) -> (usize, usize) {
+    let kb = bg.kb();
+    let max = kb * usize::from(*LIFTING_SETS[1].last().unwrap_or(&384));
+    assert!(k <= max, "k={k} 超过基图最大 K={max}");
+    let mut best = (usize::MAX, 0usize);
+    for (i_ls, set) in LIFTING_SETS.iter().enumerate() {
+        for &z in *set {
+            let z = usize::from(z);
+            if kb * z >= k && z < best.0 {
+                best = (z, i_ls);
+            }
+        }
+    }
+    best
+}
+
+fn shift(src: &[u8], s: u16) -> Vec<u8> {
+    let z = src.len();
+    (0..z).map(|i| src[(i + usize::from(s)) % z]).collect()
+}
+
+/// 反向循环移位量：`S_{-s}`。
+fn neg_shift(s: u16, z: usize) -> u16 {
+    let s = usize::from(s) % z;
+    u16::try_from((z - s) % z).expect("z 在 384 以内")
+}
+
+fn xor_into(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d ^= *s;
+    }
+}
+
+fn xor_shift(dst: &mut [u8], src: &[u8], s: u16) {
+    let z = src.len();
+    let s = usize::from(s) % z;
+    for (i, d) in dst.iter_mut().enumerate() {
+        *d ^= src[(i + s) % z];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(k: usize) -> Vec<u8> {
+        (0..k).map(|i| u8::from((i * 7 + 3) % 5 < 2)).collect()
+    }
+
+    #[test]
+    fn lifting_table_has_51_values() {
+        let count: usize = LIFTING_SETS.iter().map(|s| s.len()).sum();
+        assert_eq!(count, 51);
+        for z in [2usize, 3, 5, 7, 9, 11, 13, 15, 208, 240, 320, 384] {
+            assert!(find_lifting(z).is_some(), "缺少 lifting {z}");
+        }
+    }
+
+    #[test]
+    fn encode_syndrome_all_lifting_sets() {
+        for bg in [BaseGraph::Bg1, BaseGraph::Bg2] {
+            for (i_ls, set) in LIFTING_SETS.iter().enumerate() {
+                let z = usize::from(*set.last().unwrap());
+                let code = NrCode::new(bg, z);
+                let cw = code.encode(&info(code.k()));
+                assert!(
+                    code.syndrome_ok(&cw),
+                    "{bg:?} i_ls={i_ls} z={z} 编码后校验失败"
+                );
+                assert_eq!(&cw[..code.k()], &info(code.k())[..]);
+            }
+        }
+    }
+
+    #[test]
+    fn special_cores_syndrome() {
+        for (bg, z) in [
+            (BaseGraph::Bg1, 208usize),
+            (BaseGraph::Bg2, 56),
+            (BaseGraph::Bg2, 120),
+        ] {
+            let code = NrCode::new(bg, z);
+            let cw = code.encode(&info(code.k()));
+            assert!(code.syndrome_ok(&cw), "{bg:?} z={z} 特殊核校验失败");
+        }
+    }
+
+    #[test]
+    fn encode_decode_clean_all_special_cores() {
+        for (bg, z) in [
+            (BaseGraph::Bg1, 384usize),
+            (BaseGraph::Bg1, 208),
+            (BaseGraph::Bg2, 384),
+            (BaseGraph::Bg2, 56),
+            (BaseGraph::Bg2, 120),
+        ] {
+            let code = NrCode::new(bg, z);
+            let info_bits = info(code.k());
+            let cw = code.encode(&info_bits);
+            let llr: Vec<f32> = cw
+                .iter()
+                .map(|&b| if b == 0 { 6.0 } else { -6.0 })
+                .collect();
+            let out = code.decode_f32(&llr, 20);
+            assert!(out.converged, "{bg:?} z={z} 干净码字未收敛");
+            assert_eq!(&out.bits[..code.k()], &info_bits[..], "{bg:?} z={z} 信息位错");
+        }
+    }
+
+    #[test]
+    fn select_lifting_picks_minimum() {
+        let (z, _) = select_lifting(BaseGraph::Bg1, 128);
+        assert_eq!(z, 6); // 22 * 6 = 132 >= 128
+        let (z, _) = select_lifting(BaseGraph::Bg2, 128);
+        assert_eq!(z, 13); // 10 * 13 = 130
+    }
+}

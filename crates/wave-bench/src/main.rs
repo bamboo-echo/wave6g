@@ -22,6 +22,7 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
     match mode.as_str() {
         "ldpc" => ldpc(),
+        "nr" => nr(),
         "scratch" => scratch_ab(),
         "ftn" => ftn(),
         "all" => {
@@ -78,6 +79,64 @@ fn scratch_ab() {
             "scratch,trial={trial},alloc_us_per_cw={:.3},scratch_us_per_cw={:.3},sink={sink}",
             alloc.as_secs_f64() * 1e6 / codewords as f64,
             reuse.as_secs_f64() * 1e6 / codewords as f64
+        );
+    }
+}
+
+fn nr() {
+    use wave_fec::{BaseGraph, NrCode};
+
+    for (bg, z) in [
+        (BaseGraph::Bg1, 384usize),
+        (BaseGraph::Bg1, 208),
+        (BaseGraph::Bg2, 384),
+        (BaseGraph::Bg2, 56),
+    ] {
+        let code = NrCode::new(bg, z);
+        let info_bits: Vec<u8> = (0..code.k())
+            .map(|i| u8::from((i * 7 + 3) % 5 < 2))
+            .collect();
+        let cw = code.encode(&info_bits);
+        assert!(code.syndrome_ok(&cw));
+
+        let encode_rounds = 200usize;
+        let start = Instant::now();
+        let mut sink = 0u64;
+        for _ in 0..encode_rounds {
+            let out = code.encode(&info_bits);
+            sink ^= u64::from(out[0]);
+        }
+        let enc = start.elapsed();
+        println!(
+            "nr,encode,bg={bg:?},z={z},k={},n={},rate={:.3},cw_per_s={:.1},kbps={:.1},sink={sink}",
+            code.k(),
+            code.n(),
+            code.rate(),
+            encode_rounds as f64 / enc.as_secs_f64(),
+            (encode_rounds * code.k()) as f64 / enc.as_secs_f64() / 1e3
+        );
+
+        let llr: Vec<f32> = cw
+            .iter()
+            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+            .collect();
+        let decode_rounds = 20usize;
+        let start = Instant::now();
+        let mut converged = 0usize;
+        let mut iters = 0usize;
+        for _ in 0..decode_rounds {
+            let out = code.decode_f32(&llr, 20);
+            if out.converged {
+                converged += 1;
+            }
+            iters = out.iterations;
+        }
+        let dec = start.elapsed();
+        println!(
+            "nr,decode_f32,bg={bg:?},z={z},cw_per_s={:.1},us_per_cw={:.1},nbps={:.1},iters={iters},converged={converged}",
+            decode_rounds as f64 / dec.as_secs_f64(),
+            dec.as_secs_f64() * 1e6 / decode_rounds as f64,
+            (decode_rounds * code.n()) as f64 / dec.as_secs_f64() / 1e6
         );
     }
 }
