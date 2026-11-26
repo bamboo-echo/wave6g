@@ -8,15 +8,16 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 18 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 66 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler、5.4.2.1 LBRM 的 `N_ref/Ncb` 换算、多块 HARQ-IR 软合并）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 71 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 9 测试 + 实测曲线 |
 | `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 31 测试 + 实测曲线 |
-| `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、QAM、OFDM/导频、软解、逐级审计、逐块状态、BLER | 10 测试 + 实测曲线 |
+| `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、LBRM 构造、QAM、OFDM/导频、软解、逐级审计、逐块状态、BLER | 11 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 9 测试 |
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 11 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
-**没有做**：LDPC `Ncb` 从 TBS_LBRM 自动推导与多 RV 软合并、Polar 的 rate-1/REP/SPC
+**没有做**：跨帧链路层 HARQ（把 OFDM 软解跨帧送进软缓冲）、38.214 的
+`TBS_LBRM` 完整量化与 `N_soft`/UE 类别分区、Polar 的 rate-1/REP/SPC
 fast 节点与通用早停、OFDM 的时变信道跟踪与同步/CFO、OTFS、GPU 内核、真实 FPGA 比特流。
 见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"，
 以及 `docs/testing-matrix.md` 的测试覆盖、已抓 bug 与仍未覆盖边界。
@@ -54,7 +55,9 @@ BER（Z=384、50 码字、固定种子）：BG1（rate 0.324）在 0.5→1.0 dB 
 1.3e-1 掉到 0；BG2（rate 0.192）在 0.0→0.5 dB 之间从 1.8e-1 掉到 0。
 粗粒度瀑布只用于证明解码器在真实 AWGN 下收敛，不报精细门限。
 
-还没做限缓冲 HARQ 的高层参数推导（`Ncb` 由调用方给）。单路解码仍是标量；AVX2 8 路 f32
+FEC 层已补 LBRM 的 `N_ref/Ncb` 换算与多 RV 软合并；`TBS_LBRM` 仍是显式高层输入，
+没有 38.214 的完整 TBS 量化。`wave-link` 仍是单帧 `receive`，没有跨帧 HARQ 状态。
+单路解码仍是标量；AVX2 8 路 f32
 把 BG1 z=384 摊到 96.3 µs/码字（271 Mbps，5.0×），16 路 i8 进一步到
 75.3 µs（347 Mbps）；但一批 8 条的墙钟 770 µs 比单条 484 µs 更慢。i8 的
 输入 LLR 必须先按信噪比缩放（仿真实测 8×），直接四舍五入成 i8 会完全失效；
@@ -68,7 +71,8 @@ BER（Z=384、50 码字、固定种子）：BG1（rate 0.324）在 0.5→1.0 dB 
 N=14144），编码/解码闭环；干净码字 100 次解码全对，解码要求 LDPC 收敛 +
 CRC24B 通过。速率匹配 `rate_match_limited` 会跳过 filler 和 `Ncb` 之外的位置，
 反向把 filler 置 `+1e6`；`Ncb=8000` 的 BG1 9000 bit 两段闭环通过，`Ncb=1000`
-时系统位不足、CRC 拒绝。限制：`Ncb` 由调用方显式给，不自动从 TBS_LBRM 推导；
+时系统位不足、CRC 拒绝。`Ncb` 也可由 `NrCode::lbrm_ncb` 从显式 `TBS_LBRM`
+按 38.212 5.4.2.1 推导；底层 `rate_match_limited` 仍接收显式 `Ncb`。
 输入必须已带 TB CRC24A。详见 `docs/M1-nr.md`。
 
 ### 端到端 NR 链路（P0）
@@ -90,6 +94,21 @@ Es/N0 2.0 dB 帧 BLER 1.00，2.25 dB 0.95，2.5 dB 0.20，2.75 dB 起 0/200。
 2.25 dB 的块 0/1 成功率为 0.28/0.25，2.5 dB 为 0.86/0.91；帧成功要求两块
 同时通过，所以帧 BLER 比单块失败率更陡。原始 CSV 见
 `docs/results-m1-nr-e2e-blocks.txt`，复算命令 `wave-bench nr_e2e_blocks`。
+
+### HARQ-IR 与 LBRM（P2）
+
+`NrCode::lbrm_ncb` / `TbSegmenter::lbrm_ncb` 按 38.212 5.4.2.1 从显式
+`TBS_LBRM` 算 `N_ref=floor(TBS_LBRM/(C*2/3))` 和 `Ncb=min(N,N_ref)`；
+`Link::new_lbrm` 可直接把结果写进链路配置。`HarqBuffer` 为每个码块维护长度
+`N` 的 LLR 累加器，逐轮 `push` 做软解速率匹配并相加，filler 固定 `+1e6`、
+前 `2Z` 固定 0。它只在 FEC 层，`wave-link` 尚未接入跨帧 HARQ。
+
+A=9000、C=2、每块 `E=6000`、`Ncb=13728`、200 帧（帧成功 = 两块 LDPC 收敛且
+CRC24B 通过，无 TB CRC24A/OFDM）：1 dB 时 IR（RV0/1）第 2 轮 0/200，Chase
+（RV0/0）第 2 轮 BLER 0.740；0 dB 时 IR 第 2 轮 BLER 0.965、第 3 轮才归零，
+Chase 第 2 轮仍全败。2 dB 起两者第 2 轮都归零，本轮没有测到额外 IR 增益。
+`0/200` 的 95% 上界约 1.5%。原始 CSV 见 `docs/results-m1-nr-harq.txt`，
+复算命令 `wave-bench harq`。
 
 ### 38.212 Polar
 

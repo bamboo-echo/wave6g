@@ -113,8 +113,9 @@ wave-bench nr_e2e_blocks
 
 ## 边界
 
-- 一帧一个 TB；TB 可分成多个码块，`RxResult.blocks` 已给逐块状态，但还没有
-  多 TB、多码块联合 HARQ 或跨帧软合并。
+- 一帧一个 TB；TB 可分成多个码块，`RxResult.blocks` 已给逐块状态。FEC 层已有
+  `HarqBuffer` 做多 RV 软合并，但这条链路仍是单帧 `receive`，没有多 TB 联合 HARQ
+  或跨帧软合并。
 - 信道是**时不变**两径；没有时变、CFO、定时偏差、相位噪声。
 - BLER 0/200 只说明本轮没观测到，95% 置信上界约 1.5%，不是“门限以下必成功”。
 - `payload_ber` 是条件 BER；低 SNR 下没有码块通过 CRC24B 时记为 `NaN`，不粉饰。

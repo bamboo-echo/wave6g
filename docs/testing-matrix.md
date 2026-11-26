@@ -5,10 +5,15 @@
 - 全仓测试从 **93** 增加到 **152**，新增 **59** 个测试函数。
 - `cargo test --workspace` 全绿：152 passed，0 failed，0 ignored。
 - 本轮测试抓到一个实现 bug：`CombPilots::estimate` 在非单位导频时把导频幅度误算进噪声方差；已修。
-- 仍只覆盖理想同步、时不变信道；HARQ、FTN 软检测不在本轮范围。
+- 本轮（93→152 加固）只覆盖理想同步、时不变信道；HARQ 已由 P2 #12 补到
+  FEC 层，跨帧链路 HARQ 与 FTN 软检测仍不在本轮范围。
 
 > 后续 P2：逐块接收状态与多块 BLER 已补，新增 `wave-fec`、`wave-link` 各 1 个测试，
 > 当前全仓 **154**。下表是 93→152 加固当轮的快照，保留原始增量。
+>
+> 后续 P2 #12：LBRM 换算与 HARQ-IR 软合并再补 `wave-fec` 5 个测试、
+> `wave-link` 1 个构造测试；当前全仓 **160**（core 18、fec 71、ftn 9、ofdm 31、
+> link 11、hw 9、simd 11）。下表仍是 93→152 的历史快照，不回填。
 
 ## 分布
 
@@ -79,6 +84,26 @@
 - SIMD：i8 `±127` 与标量逐位一致、AVX2 极端 f32、i8 工作区复用清状态。
 - C ABI：空指针全部拒绝、标量批 1/2/3/7/15/17、i8 饱和 LLR、句柄复用、非法 NR `bg/z` 返回空。
 
+## P2 #12 追加覆盖
+
+### HARQ / LBRM（`wave-fec`）
+
+- `lbrm_ncb_hand_values_and_boundaries`：BG1 `Z=384` 的 `N=66Z`；`C=2` 下
+  `TBS_LBRM=30000/100003/100` 的 `N_ref` 整数 floor，`I_LBRM=0/1` 的 `Ncb`。
+- `harq_clean_ir_combines_two_rounds`：`A=9000`、C=2、`rv=0/1` 两轮干净 LLR 合并，
+  两块 CRC24B 通过、TB 还原；验证前 `2Z` 为 0、filler 为 `+1e6`。
+- `harq_repetition_within_one_transmission_decodes`：BG2 一次 `E=2N` 传输内部的
+  重复位置相加后解码。
+- `harq_rejects_bad_shape_and_resets`：`E`/LLR 长度不匹配时 `push` 返回 `None`
+  且轮次不变；`reset` 后缓冲归零、`decode` 返回 `None`。
+- `harq_accepts_lbrm_limited_buffer`：`TBS_LBRM=10000`、C=2 → `Ncb=7500`，
+  在限幅缓冲上合并并解码。
+
+### 链路 LBRM 构造（`wave-link`）
+
+- `lbrm_constructor_derives_ncb_from_tbs_lbrm`：`Link::new_lbrm` 把 `Ncb=7500`
+  写入链路配置；`I_LBRM=0` 回到完整 `N-2Z`，且限幅值严格小于完整值。
+
 ## 测试抓到的 bug
 
 `CombPilots::estimate` 的噪声残差原来写成：
@@ -107,8 +132,8 @@ d = grid[pilot_bin] - mean * pilot
 
 - Polar rate-1/REP/SPC fast-SCL、PC 辅助路径剪枝、通用早停。
 - `iil+PC+CRC6` 的 UCI 全链路 BLER 读数。
-- `RxResult` 的逐块 LDPC/CRC24B 状态；目前只有整帧 TB CRC。
-- 多帧统计 BLER、HARQ-IR 软合并、`Ncb/TBS_LBRM` 推导。
+- 跨帧链路层 HARQ（OFDM 软解 → 多帧软缓冲）；当前 `HarqBuffer` 只在 FEC 层。
+- 38.214 的 `TBS_LBRM` 完整量化、`N_soft`/UE 类别分区；当前 `TBS_LBRM` 显式输入。
 - FTN BCJR/MLSE 软检测；`τ=0.7` 的 2–5% 平台仍未打破。
 - 覆盖率工具未接入；测试数来自 `cargo test --list` 的人工统计。
 

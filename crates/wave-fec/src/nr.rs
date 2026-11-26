@@ -88,6 +88,23 @@ impl BaseGraph {
     }
 }
 
+/// 38.212 5.4.2.1 的 LBRM 循环缓冲换算结果。
+///
+/// `tbs_lbrm` 是 38.214 按 LBRM 假定（最大 PRB、最大 Qm/层数、948/1024）
+/// 算出的传输块大小；本结构只负责 38.212 的 `N_ref`/`Ncb` 换算。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LbrmNcb {
+    /// 38.212 的 `N`：打孔后的码字长度（BG1 `66Z`、BG2 `50Z`）。
+    pub n: usize,
+    /// `N_ref = floor(TBS_LBRM / (C * R_LBRM))`，`R_LBRM=2/3`。
+    pub n_ref: usize,
+    /// 规范定义的循环缓冲长度 `Ncb = N` 或 `min(N, N_ref)`。
+    ///
+    /// 这就是 [`NrCode::rate_match_limited`] 的 `ncb` 参数，不是
+    /// `NrCode::n()` 的完整码字长度。
+    pub n_cb: usize,
+}
+
 /// 一个给定基图和 lifting 的 NR LDPC 码。
 pub struct NrCode {
     bg: BaseGraph,
@@ -559,6 +576,29 @@ impl NrCode {
             iterations: used,
             converged,
         }
+    }
+
+    /// 38.212 5.4.2.1 的 LBRM 换算。
+    ///
+    /// `i_lbrm=false` 时用完整缓冲 `N`；否则
+    /// `N_ref = floor(TBS_LBRM / (C * 2/3))`，`Ncb = min(N, N_ref)`。
+    /// `TBS_LBRM` 由 38.214 的高层假定给出，不由本函数从 PRB/MCS 反推。
+    ///
+    /// # Panics
+    ///
+    /// `c == 0` 或 `i_lbrm=true` 且 `tbs_lbrm == 0` 时 panic。
+    #[must_use]
+    pub fn lbrm_ncb(&self, c: usize, tbs_lbrm: usize, i_lbrm: bool) -> LbrmNcb {
+        assert!(c > 0, "C 必须为正");
+        assert!(!i_lbrm || tbs_lbrm > 0, "开启 LBRM 时 TBS_LBRM 必须为正");
+        let n = self.n - 2 * self.z;
+        let n_ref = if tbs_lbrm == 0 {
+            0
+        } else {
+            tbs_lbrm.saturating_mul(3) / (2 * c)
+        };
+        let n_cb = if i_lbrm { n.min(n_ref) } else { n };
+        LbrmNcb { n, n_ref, n_cb }
     }
 
     /// 38.212 5.4.2 速率匹配的简化入口：`filler=0`、`Ncb=N-2Z`。
@@ -1050,6 +1090,32 @@ mod tests {
         let out = code.decode_f32(&full, 30);
         assert!(out.converged);
         assert_eq!(&out.bits[..code.k()], &info[..]);
+    }
+
+    #[test]
+    fn lbrm_ncb_hand_values_and_boundaries() {
+        let code = NrCode::new(BaseGraph::Bg1, 384);
+        assert_eq!(code.n() - 2 * code.z(), 66 * 384);
+
+        // C=2, TBS_LBRM=30000：N_ref=floor(90000/4)=22500，未超过 N。
+        let a = code.lbrm_ncb(2, 30_000, true);
+        assert_eq!(a.n, 66 * 384);
+        assert_eq!(a.n_ref, 22_500);
+        assert_eq!(a.n_cb, 22_500);
+
+        // 关闭 LBRM 时 TBS_LBRM 不参与，仍用 N。
+        let b = code.lbrm_ncb(2, 30_000, false);
+        assert_eq!(b.n_ref, 22_500);
+        assert_eq!(b.n_cb, 66 * 384);
+
+        // 大 TBS 让 min 取 N，且 floor 不能被四舍五入。
+        let c = code.lbrm_ncb(2, 100_003, true);
+        assert_eq!(c.n_ref, 75_002);
+        assert_eq!(c.n_cb, 66 * 384);
+
+        let d = code.lbrm_ncb(2, 100, true);
+        assert_eq!(d.n_ref, 75);
+        assert_eq!(d.n_cb, 75);
     }
 
     #[test]

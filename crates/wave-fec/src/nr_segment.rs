@@ -9,7 +9,7 @@
 //! 没有做 TB CRC24A 的添加。
 
 use crate::crc::{append_crc24b, check_crc24b};
-use crate::nr::{BaseGraph, NrCode, select_lifting_kb};
+use crate::nr::{BaseGraph, LbrmNcb, NrCode, select_lifting_kb};
 
 /// 单个码块的软解速率匹配 + LDPC + CRC24B 结果。
 #[derive(Clone, Debug)]
@@ -129,6 +129,14 @@ impl TbSegmenter {
     #[must_use]
     pub fn n(&self) -> usize {
         self.code.n()
+    }
+
+    /// 按 38.212 5.4.2.1 从 `TBS_LBRM` 换算 `N_ref`/`Ncb`。
+    ///
+    /// 返回的 `n_cb` 可直接作为本分段器速率匹配的 `ncb` 参数。
+    #[must_use]
+    pub fn lbrm_ncb(&self, tbs_lbrm: usize, i_lbrm: bool) -> LbrmNcb {
+        self.code.lbrm_ncb(self.c, tbs_lbrm, i_lbrm)
     }
 
     /// 每段载荷长度 `ceil(B/C)`（最后一段实际位更少，但码块内补 0 到这个长度）。
@@ -254,7 +262,13 @@ impl TbSegmenter {
             return None;
         }
         let full = self.code.rate_dematch_limited(llr, e_len, rv, qm, ncb, self.filler);
-        let result = self.code.decode_f32(&full, iters);
+        Some(self.decode_full_block(r, &full, iters))
+    }
+
+    /// 从完整长度的软缓冲解码一个块。`full.len()` 必须等于 `N`。
+    fn decode_full_block(&self, r: usize, full: &[f32], iters: usize) -> BlockDecode {
+        assert_eq!(full.len(), self.n(), "软缓冲长度必须等于 N");
+        let result = self.code.decode_f32(full, iters);
         let len = self.payload_len(r);
         let converged = result.converged && result.bits.len() >= len;
         let payload = if result.bits.len() >= len {
@@ -268,11 +282,11 @@ impl TbSegmenter {
         } else {
             None
         };
-        Some(BlockDecode {
+        BlockDecode {
             converged,
             crc24b_ok,
             payload,
-        })
+        }
     }
 
     /// 软解速率匹配、LDPC 解码、CRC24B 校验后重组传输块。
@@ -336,6 +350,132 @@ impl TbSegmenter {
                 }
             }
             tb.extend_from_slice(&result.bits[..len]);
+        }
+        Some(tb)
+    }
+}
+
+/// 多码块 HARQ 软缓冲：每个块维护长度 `N` 的 LLR 累加器。
+///
+/// 每次 `push` 把一次传输按对应 RV 反速率匹配，再把 LLR 逐位加到缓冲。
+/// filler 位固定为 `+1e6`，前 `2Z` 个强制打孔位固定为 0；软值截断在
+/// `±1e6`，避免多次重传后线性增长到无意义的量级。
+pub struct HarqBuffer {
+    blocks: Vec<Vec<f32>>,
+    rounds: usize,
+}
+
+impl HarqBuffer {
+    /// 按分段器形状创建空缓冲。
+    #[must_use]
+    pub fn new(seg: &TbSegmenter) -> Self {
+        Self {
+            blocks: vec![vec![0.0; seg.n()]; seg.c()],
+            rounds: 0,
+        }
+    }
+
+    /// 已合并的传输次数。
+    #[must_use]
+    pub fn rounds(&self) -> usize {
+        self.rounds
+    }
+
+    /// 清空软缓冲，准备新的 HARQ 进程。
+    pub fn reset(&mut self) {
+        for block in &mut self.blocks {
+            block.fill(0.0);
+        }
+        self.rounds = 0;
+    }
+
+    /// 第 `r` 块的合并后 LLR；`r` 越界返回 `None`。
+    #[must_use]
+    pub fn block_llr(&self, r: usize) -> Option<&[f32]> {
+        self.blocks.get(r).map(Vec::as_slice)
+    }
+
+    /// 合并一次传输。参数不合法或长度不匹配时返回 `None`，不修改缓冲。
+    ///
+    /// 返回合并后的传输次数。只有全部参数校验通过后才写缓冲。
+    pub fn push(
+        &mut self,
+        seg: &TbSegmenter,
+        llrs: &[Vec<f32>],
+        e_per_block: &[usize],
+        rv: usize,
+        qm: usize,
+        ncb: usize,
+    ) -> Option<usize> {
+        if self.blocks.len() != seg.c()
+            || self.blocks.iter().any(|block| block.len() != seg.n())
+            || llrs.len() != seg.c()
+            || e_per_block.len() != seg.c()
+            || rv > 3
+            || !matches!(qm, 1 | 2 | 4 | 6 | 8)
+            || ncb == 0
+            || ncb > seg.n() - 2 * seg.z()
+        {
+            return None;
+        }
+        for (llr, &e) in llrs.iter().zip(e_per_block) {
+            if e == 0 || llr.len() != e || e % qm != 0 {
+                return None;
+            }
+        }
+        let mut full = Vec::with_capacity(seg.n());
+        for (r, (llr, &e)) in llrs.iter().zip(e_per_block).enumerate() {
+            full.clear();
+            full.extend_from_slice(&seg.code.rate_dematch_limited(
+                llr,
+                e,
+                rv,
+                qm,
+                ncb,
+                seg.filler,
+            ));
+            let acc = &mut self.blocks[r];
+            for (a, b) in acc.iter_mut().zip(&full) {
+                *a = (*a + *b).clamp(-1.0e6, 1.0e6);
+            }
+            // 强制打孔位没有软信息；filler 是已知的 0。
+            for v in &mut acc[..2 * seg.z()] {
+                *v = 0.0;
+            }
+            for v in &mut acc[seg.filler_start(r)..seg.k_full()] {
+                *v = 1.0e6;
+            }
+        }
+        self.rounds += 1;
+        Some(self.rounds)
+    }
+
+    /// 用当前软缓冲逐块解码；返回每块状态，不要求 CRC 通过。
+    #[must_use]
+    pub fn decode_blocks(&self, seg: &TbSegmenter, iters: usize) -> Option<Vec<BlockDecode>> {
+        if self.rounds == 0
+            || self.blocks.len() != seg.c()
+            || self.blocks.first().is_none_or(|b| b.len() != seg.n())
+        {
+            return None;
+        }
+        Some(
+            (0..seg.c())
+                .map(|r| seg.decode_full_block(r, &self.blocks[r], iters))
+                .collect(),
+        )
+    }
+
+    /// 用当前软缓冲解码并重组 TB；任一块失败返回 `None`。
+    #[must_use]
+    pub fn decode(&self, seg: &TbSegmenter, iters: usize) -> Option<Vec<u8>> {
+        let blocks = self.decode_blocks(seg, iters)?;
+        if blocks.iter().any(|block| !block.ok()) {
+            return None;
+        }
+        let mut tb = Vec::new();
+        for block in &blocks {
+            tb.extend_from_slice(&block.payload);
         }
         Some(tb)
     }
@@ -868,6 +1008,99 @@ mod tests {
             let out = seg.decode(&llrs, 20).unwrap_or_else(|| panic!("b={b}"));
             assert_eq!(out, tb, "b={b} C={}", seg.c());
         }
+    }
+
+    #[test]
+    fn harq_clean_ir_combines_two_rounds() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+        let tb = payload(9000);
+        let ncb = seg.n() - 2 * seg.z();
+        let e = [6000usize, 6000];
+        let mut harq = HarqBuffer::new(&seg);
+        assert_eq!(harq.rounds(), 0);
+        assert!(harq.decode(&seg, 20).is_none());
+        for rv in [0usize, 1] {
+            let matched = seg.encode_rate_matched(&tb, &e, rv, 2, ncb);
+            let llr: Vec<Vec<f32>> = matched.iter().map(|bits| clean_llr(bits)).collect();
+            assert_eq!(harq.push(&seg, &llr, &e, rv, 2, ncb), Some(rv + 1));
+            let blocks = harq.decode_blocks(&seg, 20).expect("有软缓冲");
+            assert_eq!(blocks.len(), 2);
+            assert!(blocks.iter().all(BlockDecode::ok), "rv={rv}");
+            assert_eq!(harq.decode(&seg, 20).as_deref(), Some(tb.as_slice()));
+        }
+        let buf = harq.block_llr(0).expect("块 0");
+        assert_eq!(&buf[..2 * seg.z()], vec![0.0; 2 * seg.z()]);
+        assert!(buf[seg.filler_start(0)..seg.k_full()]
+            .iter()
+            .all(|&v| v == 1.0e6));
+    }
+
+    #[test]
+    fn harq_repetition_within_one_transmission_decodes() {
+        let seg = TbSegmenter::new(BaseGraph::Bg2, 300);
+        let tb = payload(300);
+        let ncb = seg.n() - 2 * seg.z();
+        let e = [2 * seg.n()];
+        let matched = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let llr: Vec<Vec<f32>> = matched.iter().map(|bits| clean_llr(bits)).collect();
+        let mut harq = HarqBuffer::new(&seg);
+        assert_eq!(harq.push(&seg, &llr, &e, 0, 2, ncb), Some(1));
+        assert_eq!(harq.decode(&seg, 20).as_deref(), Some(tb.as_slice()));
+        let buf = harq.block_llr(0).expect("块 0");
+        assert!(buf.iter().any(|&v| v > 4.0), "重复位置的 LLR 应相加");
+    }
+
+    #[test]
+    fn harq_rejects_bad_shape_and_resets() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+        let tb = payload(9000);
+        let ncb = seg.n() - 2 * seg.z();
+        let e = [6000usize, 6000];
+        let matched = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let mut llr: Vec<Vec<f32>> = matched.iter().map(|bits| clean_llr(bits)).collect();
+        let mut harq = HarqBuffer::new(&seg);
+        assert!(harq.push(&seg, &llr, &[6000, 5999], 0, 2, ncb).is_none());
+        assert_eq!(harq.rounds(), 0);
+        llr[0].pop();
+        assert!(harq.push(&seg, &llr, &e, 0, 2, ncb).is_none());
+        assert!(harq.decode_blocks(&seg, 20).is_none());
+        let other = TbSegmenter::new(BaseGraph::Bg2, 300);
+        let other_e = [2 * other.n()];
+        let other_llr = vec![vec![0.0f32; other_e[0]]];
+        assert!(
+            harq.push(
+                &other,
+                &other_llr,
+                &other_e,
+                0,
+                2,
+                other.n() - 2 * other.z()
+            )
+            .is_none(),
+            "C/N 形状不同的分段器不能写进同一条软缓冲"
+        );
+        assert_eq!(harq.rounds(), 0);
+        let clean: Vec<Vec<f32>> = matched.iter().map(|b| clean_llr(b)).collect();
+        assert_eq!(harq.push(&seg, &clean, &e, 0, 2, ncb), Some(1));
+        assert!(harq.decode(&seg, 20).is_some());
+        harq.reset();
+        assert_eq!(harq.rounds(), 0);
+        assert!(harq.decode(&seg, 20).is_none());
+        assert!(harq.block_llr(0).unwrap().iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn harq_accepts_lbrm_limited_buffer() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+        let tb = payload(9000);
+        let lbrm = seg.lbrm_ncb(10_000, true);
+        assert!(lbrm.n_cb > 0 && lbrm.n_cb < seg.n() - 2 * seg.z());
+        let e = [2 * lbrm.n_cb, 2 * lbrm.n_cb];
+        let matched = seg.encode_rate_matched(&tb, &e, 0, 2, lbrm.n_cb);
+        let llr: Vec<Vec<f32>> = matched.iter().map(|bits| clean_llr(bits)).collect();
+        let mut harq = HarqBuffer::new(&seg);
+        assert_eq!(harq.push(&seg, &llr, &e, 0, 2, lbrm.n_cb), Some(1));
+        assert_eq!(harq.decode(&seg, 20).as_deref(), Some(tb.as_slice()));
     }
 
     #[test]

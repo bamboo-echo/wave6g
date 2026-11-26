@@ -98,7 +98,9 @@
 - BG1 9000 bit 两段、`Ncb=8000`、每段 E=8000，解码 + CRC24B 还原；
 - 同码但 `Ncb=1000`、E=1000：系统位丢太多，CRC 拒绝，返回 `None`。
 
-`Ncb` 不是自动从 TBS_LBRM 推的；这一层只实现缓冲形状，不实现高层 HARQ 参数。
+`Ncb` 可由 `NrCode::lbrm_ncb` / `TbSegmenter::lbrm_ncb` 按 38.212 5.4.2.1
+从显式 `TBS_LBRM` 推导；`HarqBuffer` 已支持多 RV 软合并，见下节
+“HARQ-IR 软合并与 LBRM”。
 
 集成读数（50 次编码 / 50 次解码，原始 `docs/results-m1-nr-lbrm.txt`）：
 
@@ -143,7 +145,93 @@ E0 是第一段的 E；解码 Mbps 按 TB 信息位算，含 20 轮上限。
 这里证明分段、`Kb` 截断、CRC24B、filler 布局和重组闭环，不是吞吐极限。`Kb=6/8/9`
 的四组都额外检查了编码后 `H·c=0`，不是只靠解码器自证。
 
-## 读数（release，本机）
+## HARQ-IR 软合并与 LBRM（P2）
+
+### LBRM 换算（38.212 5.4.2.1）
+
+```text
+N_ref = floor(TBS_LBRM / (C * R_LBRM)),  R_LBRM = 2/3
+Ncb   = N                    if I_LBRM = 0
+Ncb   = min(N, N_ref)        if I_LBRM = 1
+```
+
+本仓的 `N` 是**打孔后**的规范循环缓冲长度：BG1 `66Z`、BG2 `50Z`。`NrCode::n()`
+返回的是含前 `2Z` 个强制打孔位的完整码字长度（BG1 `68Z`、BG2 `52Z`），不能直接
+拿来和 `TBS_LBRM` 的 `N_ref` 比较。实现里 `LbrmNcb::n = self.n - 2Z`，
+`LbrmNcb::n_cb` 就是 `rate_match_limited(..., ncb)` 要传的值。
+
+- `NrCode::lbrm_ncb(c, tbs_lbrm, i_lbrm)`：`N_ref` 用整数
+  `3*TBS_LBRM/(2*C)` 实现，避免浮点 floor；`I_LBRM=0` 时忽略 `TBS_LBRM`。
+- `TbSegmenter::lbrm_ncb(tbs_lbrm, i_lbrm)`：按分段器的 `C` 转发，结果可直接用于
+  本段器的速率匹配/软解速率匹配。
+- `Link::new_lbrm(cfg, tbs_lbrm, i_lbrm)`：把推导出的 `Ncb` 写进 `LinkConfig`，
+  其余链路构造不变。
+
+手工边界（`lbrm_ncb_hand_values_and_boundaries`）：BG1 `Z=384` 的规范 `N=25344`；
+`C=2、TBS_LBRM=30000 → N_ref=22500、Ncb=22500`；`TBS_LBRM=100003 → N_ref=75002`
+验证整数 floor；`TBS_LBRM=100 → N_ref=75、Ncb=75`；`I_LBRM=0` 回到 `N=25344`。
+
+**边界**：`TBS_LBRM` 仍是高层显式输入。本仓没有实现 38.214 从 PRB、MCS、层数、
+948/1024 量化到 `TBS_LBRM` 的整条 TBS 流程，也没有 UE 类别/`N_soft` 的软缓冲分区；
+这里只做 38.212 的 `N_ref`/`Ncb` 换算，不冒充完整高层 HARQ 参数链。
+
+### 软缓冲
+
+`HarqBuffer` 按 `TbSegmenter` 的 `C` 个码块各维护一条长度 `N` 的 f32 LLR 累加器：
+
+- `push(seg, llrs, e_per_block, rv, qm, ncb)`：每块先做
+  `rate_dematch_limited`，再把本次 LLR 逐位加到累加器；返回累计传输次数。
+- 前 `2Z` 个强制打孔位固定为 0；filler 区固定为 `+1e6`（已知 0）；软值截断在
+  `±1e6`，避免多轮重传线性增长。
+- 参数校验在写入前完成：`C`/`E` 长度、每块 `llr.len()==E`、`rv<=3`、
+  `qm∈{1,2,4,6,8}`、`ncb∈1..=N-2Z`、`E>0` 且 `E%qm==0`。任何一项不合法返回
+  `None`，不产生半写状态。
+- `decode_blocks` 返回逐块 `BlockDecode`（收敛、CRC24B、净荷），不要求 CRC 通过；
+  `decode` 只有在全部块 `ok()` 时才拼回 TB。
+- `reset()` 清空缓冲和轮次，准备新的 HARQ 进程。
+
+这是**FEC 层**的软合并：输入已经是解调后的 LLR，输出是逐块/TB 判决；
+`wave-link` 仍是单帧 `receive`，没有把 OFDM 软解结果跨帧送进 `HarqBuffer`。
+
+### 读数（release，本机）
+
+配置：BG1、`A=9000`、`C=2`、`Z=208`、`K_full=4576`、`N=14144`、每块
+`E=6000`、`Ncb=13728`（`TBS_LBRM=20000` 时 `N_ref=15000`，取 `min` 后仍是完整
+`Ncb`）、BPSK AWGN LLR、每点 200 帧、`iters=24`。这里的“帧成功”是**两块都
+LDPC 收敛且 CRC24B 通过**；没有 TB CRC24A，也没有 OFDM/导频，因此不能直接和
+`docs/M1-nr-e2e.md` 的链路 BLER 对齐。`Eb/N0 = Es/N0 - 10log10(9000/12000)`。
+
+IR 使用 `rv=0,1,2,3`，Chase 使用 `rv=0,0,0,0`；每轮重新生成独立噪声。
+
+| Es/N0 dB | Eb/N0 dB | 方案 | R1 BLER | R2 BLER | R3 BLER | R4 BLER | R2 块 0/1 成功率 |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 0.0 | 1.25 | IR | 1.000 | 0.965 | 0 | 0 | 0.145 / 0.135 |
+| 0.0 | 1.25 | Chase | 1.000 | 1.000 | 0 | 0 | 0 / 0 |
+| 1.0 | 2.25 | IR | 1.000 | 0 | 0 | 0 | 1.000 / 1.000 |
+| 1.0 | 2.25 | Chase | 1.000 | 0.740 | 0 | 0 | 0.520 / 0.505 |
+| 2.0 | 3.25 | IR=Chase | 1.000 | 0 | 0 | 0 | 1.000 / 1.000 |
+| 3.0 | 4.25 | IR=Chase | 1.000 | 0 | 0 | 0 | 1.000 / 1.000 |
+| 4.0 | 5.25 | IR | 0.795 | 0 | 0 | 0 | 1.000 / 1.000 |
+| 4.0 | 5.25 | Chase | 0.820 | 0 | 0 | 0 | 1.000 / 1.000 |
+
+读法：
+
+- 单次传输每块 rate 约 `4576/6000=0.763`，在 4 dB 才明显开始收敛；2 轮合并后
+  每块总 `E=12000`、rate 约 `0.381`，2 dB 起两块全过。
+- 1 dB 时 IR 第 2 轮 0/200，Chase 只有 52/200 帧成功（BLER 0.740）；IR 用不同
+  RV 覆盖新的校验位，Chase 只重复同一段 6000 位，这是可观测的 IR 增益。
+- 0 dB 时 IR 第 2 轮只有 7/200 帧成功（BLER 0.965），第 3 轮才 0/200；Chase
+  第 2 轮 0/200，第 3 轮才 0/200。低 SNR 下 IR 的领先约等于一轮。
+- 2 dB 及以上两方案都在第 2 轮归零，本轮读数没有测到 IR 相对 Chase 的额外增益。
+- 所有 `0/200` 只表示“本轮未观测到”，95% 上界约 1.5%，不是零 BLER 的证明。
+
+原始 CSV：`docs/results-m1-nr-harq.txt`；复算命令 `wave-bench harq`。
+
+回归测试（`wave-fec`）：`lbrm_ncb_hand_values_and_boundaries`、
+`harq_clean_ir_combines_two_rounds`、`harq_repetition_within_one_transmission_decodes`、
+`harq_rejects_bad_shape_and_resets`、`harq_accepts_lbrm_limited_buffer`。
+`wave-link` 另加 `lbrm_constructor_derives_ncb_from_tbs_lbrm`。
+
 
 | 基图 | Z | K | N | 码率 | 编码 | 解码 f32（1 轮收敛） |
 |---|---:|---:|---:|---:|---:|---:|
@@ -237,8 +325,10 @@ FER 2%，f32 是 0。读数 `docs/results-m1-nr-ber-i8.txt`。C ABI 只收
 
 ## 未做 / 边界
 
-- **`Ncb` 是显式参数，不自动从 TBS_LBRM 推导**：没有高层 HARQ 软缓冲公式，
-  也没有多 RV 的软合并；只实现了带 filler 跳过的循环缓冲形状。
+- **HARQ 软合并只做到 FEC 层**：`TbSegmenter::lbrm_ncb`、`LbrmNcb` 与
+  `HarqBuffer` 已支持 38.212 的 `N_ref`/`Ncb` 换算和多 RV 软合并；`wave-link`
+  仍是单帧 `receive`，没有跨帧软缓冲/HARQ 进程。`TBS_LBRM` 由高层显式给出，
+  没有 38.214 的完整 TBS 量化，也没有 `N_soft`/UE 类别的软缓冲分区。
 - **没有做 TB CRC24A 的添加**：分段器输入是已经带 TB CRC 的块；`C=1` 时也
   没有块级 CRC，此时只能靠上游 TB CRC 兜底。
 - **BG2 的 Kb 门槛按 192/560/640 硬编码**：覆盖 6/8/9/10 四档，但没有做参数化的

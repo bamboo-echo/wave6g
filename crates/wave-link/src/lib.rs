@@ -182,6 +182,18 @@ impl Link {
         }
     }
 
+    /// 按 38.212 5.4.2.1 的 LBRM 规则从 `TBS_LBRM` 推导 `Ncb`，再构造链路。
+    ///
+    /// `I_LBRM=0` 时等价于完整缓冲；`I_LBRM=1` 时用 `min(N, floor(TBS_LBRM/(C*2/3)))`。
+    /// 这里只做 38.212 的 `N_ref`/`Ncb` 换算，`TBS_LBRM` 仍由高层显式给出。
+    #[must_use]
+    pub fn new_lbrm(cfg: LinkConfig, tbs_lbrm: usize, i_lbrm: bool) -> Self {
+        let seg = TbSegmenter::new(cfg.bg, cfg.tb_bits + 24);
+        let ncb = seg.lbrm_ncb(tbs_lbrm, i_lbrm).n_cb;
+        assert!(ncb > 0, "LBRM 推导出的 Ncb 必须为正");
+        Self::new(LinkConfig { ncb, ..cfg })
+    }
+
     /// 配置。
     #[must_use]
     pub fn config(&self) -> LinkConfig {
@@ -469,6 +481,36 @@ mod tests {
             rv: 0,
             iters: 20,
         }
+    }
+
+    #[test]
+    fn lbrm_constructor_derives_ncb_from_tbs_lbrm() {
+        let cfg = LinkConfig {
+            bg: BaseGraph::Bg1,
+            tb_bits: 9000,
+            modulation: Modulation::Qpsk,
+            fft: 64,
+            cp: 16,
+            pilot_spacing: 4,
+            ofdm_symbols: 160,
+            ncb: 0,
+            rv: 0,
+            iters: 20,
+        };
+        let link = Link::new_lbrm(cfg, 10_000, true);
+        assert_eq!(link.segmenter().c(), 2);
+        assert_eq!(link.config().ncb, 7500, "LBRM 限幅 Ncb 未写入链路配置");
+        assert_eq!(
+            link.segmenter().lbrm_ncb(10_000, true).n_cb,
+            link.config().ncb
+        );
+
+        let full = Link::new_lbrm(cfg, 0, false);
+        assert_eq!(
+            full.config().ncb,
+            full.segmenter().n() - 2 * full.segmenter().z()
+        );
+        assert!(link.config().ncb < full.config().ncb);
     }
 
     #[test]

@@ -39,6 +39,7 @@ fn main() {
         "ofdm_pilot" => ofdm_pilot(),
         "nr_e2e" => nr_e2e(),
         "nr_e2e_blocks" => nr_e2e_blocks(),
+        "harq" => harq(),
         "ftn" => ftn(),
         "all" => {
             ldpc();
@@ -46,8 +47,9 @@ fn main() {
         }
         other => {
             eprintln!(
-                "未知模式 {other}，可选 ldpc / nr / nr_segment / nr_e2e / nr_e2e_blocks / ftn / all"
-            );            std::process::exit(2);
+                "未知模式 {other}，可选 ldpc / nr / nr_segment / nr_e2e / nr_e2e_blocks / harq / ftn / all"
+            );
+            std::process::exit(2);
         }
     }
 }
@@ -1369,6 +1371,104 @@ fn run_nr_e2e_blocks_case(
         }
         println!("{line}");
     }
+}
+
+fn harq() {
+    use wave_fec::{BaseGraph, HarqBuffer, TbSegmenter};
+
+    let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+    assert_eq!(seg.c(), 2);
+    let e = [6000usize, 6000];
+    let frames = 200usize;
+    let iters = 24usize;
+    let full_ncb = seg.n() - 2 * seg.z();
+    let lbrm = seg.lbrm_ncb(20_000, true);
+    let limited = seg.lbrm_ncb(10_000, true);
+    println!(
+        "harq_audit,tb=9000,c={},n={},z={},full_ncb={},e0={},e1={},frames={frames},iters={iters},seed=0x48415251,rv_ir=0-1-2-3,rv_chase=0-0-0-0,tbs_lbrm=20000,n_ref={},lbrm_ncb={},limited_n_ref={},limited_ncb={}",
+        seg.c(),
+        seg.n(),
+        seg.z(),
+        full_ncb,
+        e[0],
+        e[1],
+        lbrm.n_ref,
+        lbrm.n_cb,
+        limited.n_ref,
+        limited.n_cb
+    );
+    let mut rng = Rng::new(0x4841_5251);
+    println!("harq,seq,esn0_db,ebn0_db,round,frames,frame_bler,decoded,block0_ok,block1_ok,block0_ber,block1_ber");
+    let rate = 9000.0 / (e[0] + e[1]) as f64;
+    for seq in ["ir", "chase"] {
+        for &db in &[0.0f32, 1.0, 2.0, 3.0, 4.0] {
+            let sigma2 = 10f32.powf(-db / 10.0);
+            let ebn0_db = f64::from(db) - 10.0 * rate.log10();
+            let mut decoded = [0usize; 4];
+            let mut block_ok = [[0usize; 2]; 4];
+            let mut block_errors = [[0usize; 2]; 4];
+            let mut block_bits = [[0usize; 2]; 4];
+            for _ in 0..frames {
+                let tb: Vec<u8> = (0..9000)
+                    .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                    .collect();
+                let infos = seg.segment(&tb);
+                let matched: Vec<Vec<Vec<u8>>> = (0..4)
+                    .map(|rv| seg.encode_rate_matched(&tb, &e, rv, 2, lbrm.n_cb))
+                    .collect();
+                let mut buffer = HarqBuffer::new(&seg);
+                for round in 0..4usize {
+                    let rv = if seq == "ir" { round } else { 0 };
+                    let llr: Vec<Vec<f32>> = matched[rv]
+                        .iter()
+                        .map(|bits| bpsk_llr(bits, sigma2, &mut rng))
+                        .collect();
+                    assert_eq!(
+                        buffer.push(&seg, &llr, &e, rv, 2, lbrm.n_cb),
+                        Some(round + 1)
+                    );
+                    let blocks = buffer.decode_blocks(&seg, iters).expect("HARQ 软缓冲");
+                    decoded[round] += usize::from(blocks.iter().all(wave_fec::BlockDecode::ok));
+                    for (r, block) in blocks.iter().enumerate() {
+                        block_ok[round][r] += usize::from(block.ok());
+                        let len = seg.payload_len(r);
+                        block_bits[round][r] += len;
+                        if block.payload.len() >= len {
+                            block_errors[round][r] += block.payload[..len]
+                                .iter()
+                                .zip(&infos[r][..len])
+                                .filter(|(a, b)| a != b)
+                                .count();
+                        } else {
+                            block_errors[round][r] += len;
+                        }
+                    }
+                }
+            }
+            for round in 0..4usize {
+                let bler = 1.0 - decoded[round] as f64 / frames as f64;
+                let b0 = block_errors[round][0] as f64 / block_bits[round][0] as f64;
+                let b1 = block_errors[round][1] as f64 / block_bits[round][1] as f64;
+                println!(
+                    "harq,{seq},{db:.1},{ebn0_db:.2},{},{frames},{bler:.4},{},{:.4},{:.4},{b0:.6},{b1:.6}",
+                    round + 1,
+                    decoded[round],
+                    block_ok[round][0] as f64 / frames as f64,
+                    block_ok[round][1] as f64 / frames as f64
+                );
+            }
+        }
+    }
+}
+
+fn bpsk_llr(bits: &[u8], sigma2: f32, rng: &mut Rng) -> Vec<f32> {
+    let sigma = sigma2.sqrt();
+    bits.iter()
+        .map(|&bit| {
+            let x = (if bit == 0 { 1.0 } else { -1.0 }) + sigma * rng.gaussian_f32();
+            (2.0 * x / sigma2).clamp(-1.0e6, 1.0e6)
+        })
+        .collect()
 }
 
 fn ftn() {
