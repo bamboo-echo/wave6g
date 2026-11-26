@@ -19,8 +19,8 @@ pub use nr::{BaseGraph, LIFTING_SETS, NrCode, find_lifting, select_lifting, sele
 pub use polar::PolarCode;
 
 pub use crc::{
-    append_crc11, append_crc24a, append_crc24b, check_crc11, check_crc24a, check_crc24b, crc11,
-    crc24a, crc24b,
+    append_crc6, append_crc11, append_crc16, append_crc24a, append_crc24b, check_crc6,
+    check_crc11, check_crc16, check_crc24a, check_crc24b, crc6, crc11, crc16, crc24a, crc24b,
 };
 pub use nr_segment::TbSegmenter;
 

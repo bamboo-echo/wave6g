@@ -8,7 +8,7 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC24A/CRC11 的 CA-SCL、5.4.1 速率匹配）；自造码另含 f32/i8 与 8/16/32 路批解码 | 41 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 52 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
 | `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 15 测试 + 实测曲线 |
 | `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、QAM、OFDM/导频、软解、逐级审计、BLER | 4 测试 + 实测曲线 |
@@ -16,8 +16,8 @@
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 8 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
-**没有做**：LDPC `Ncb` 从 TBS_LBRM 自动推导与多 RV 软合并、Polar 的 CRC6/16/PC
-位与早停/fast-SCL、OFDM 的时变信道跟踪与同步/CFO、OTFS、GPU 内核、真实 FPGA 比特流。
+**没有做**：LDPC `Ncb` 从 TBS_LBRM 自动推导与多 RV 软合并、Polar 的 rate-1/REP/SPC
+fast 节点与通用早停、OFDM 的时变信道跟踪与同步/CFO、OTFS、GPU 内核、真实 FPGA 比特流。
 见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"。
 
 ## 读数（同机，release）
@@ -88,8 +88,10 @@ QPSK → CP-OFDM → 软解 → LDPC → CRC24B → CRC24A。发送端每一级�
 1.5e-3 BER；SCL（L=8，约 1.1 ms/码字）在 1.5/2.0 dB 把 BER 降到
 4.1e-3/9.6e-4，FER 2.4%/0.4%。CA-SCL24 在同一个 k=124 码上把 FER 从
 42%/24% 压到 5.2%/1.2%，但相对纯 SCL 仍被 24 位开销抵消；改用 CRC11 后
-k=111 码上 1.5 dB FER 0.8%、2.0 dB 起为 0，短 CRC 才有净增益。详见
-`docs/M1-polar.md`。
+k=111 码上 1.5 dB FER 0.8%、2.0 dB 起为 0，短 CRC 才有净增益。后补的
+CRC6/CRC16、`n_pc=3` PC 位、`K<=164` 输入交织 `iil`、上行 `I_BIL=1` 三角交织
+和 rate-0 fast-SCL 都已进代码与测试；PC 位在 SCL 中按 5 级移位寄存器确定性生成，
+不靠后验剪枝。详见 `docs/M1-polar.md`。
 
 | Eb/N0 | BER | FER（40 码字） |
 |---:|---:|---:|

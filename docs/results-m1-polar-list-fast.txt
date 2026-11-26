@@ -1,0 +1,4 @@
+polar_list,ebn0_db=1.5,k=100,n=512,list=8,sc_ber=2.206e-2,scl_ber=4.120e-3,scl_fer=0.024,ca_sc_ber=4.220e-1,ca_sc_fer=0.422,ca_scl_ber=5.200e-2,ca_scl_fer=0.052,ca11_scl_ber=8.000e-3,ca11_scl_fer=0.008,us_per_cw_scl=1086,codewords=500
+polar_list,ebn0_db=2.0,k=100,n=512,list=8,sc_ber=1.140e-2,scl_ber=9.600e-4,scl_fer=0.004,ca_sc_ber=2.360e-1,ca_sc_fer=0.236,ca_scl_ber=1.200e-2,ca_scl_fer=0.012,ca11_scl_ber=0.000e0,ca11_scl_fer=0.000,us_per_cw_scl=1073,codewords=500
+polar_list,ebn0_db=2.5,k=100,n=512,list=8,sc_ber=1.480e-3,scl_ber=2.000e-4,scl_fer=0.004,ca_sc_ber=9.000e-2,ca_sc_fer=0.090,ca_scl_ber=2.000e-3,ca_scl_fer=0.002,ca11_scl_ber=0.000e0,ca11_scl_fer=0.000,us_per_cw_scl=1073,codewords=500
+polar_list,ebn0_db=3.0,k=100,n=512,list=8,sc_ber=1.640e-3,scl_ber=0.000e0,scl_fer=0.000,ca_sc_ber=2.400e-2,ca_sc_fer=0.024,ca_scl_ber=0.000e0,ca_scl_fer=0.000,ca11_scl_ber=0.000e0,ca11_scl_fer=0.000,us_per_cw_scl=1075,codewords=500
