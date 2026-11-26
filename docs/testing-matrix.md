@@ -1,0 +1,122 @@
+# wave6g 测试矩阵（M1 加固）
+
+## 结论
+
+- 全仓测试从 **93** 增加到 **152**，新增 **59** 个测试函数。
+- `cargo test --workspace` 全绿：152 passed，0 failed，0 ignored。
+- 本轮测试抓到一个实现 bug：`CombPilots::estimate` 在非单位导频时把导频幅度误算进噪声方差；已修。
+- 仍只覆盖理想同步、时不变信道；HARQ、逐块接收状态、FTN 软检测不在本轮范围。
+
+## 分布
+
+| crate | 原测试数 | 现测试数 | 增量 |
+|---|---:|---:|---:|
+| `wave-core` | 6 | 18 | +12 |
+| `wave-fec` | 52 | 65 | +13 |
+| `wave-ftn` | 3 | 9 | +6 |
+| `wave-ofdm` | 15 | 31 | +16 |
+| `wave-link` | 4 | 9 | +5 |
+| `wave-hw` | 5 | 9 | +4 |
+| `wave-simd` | 8 | 11 | +3 |
+| **合计** | **93** | **152** | **+59** |
+
+## 新增覆盖
+
+### Polar（`wave-fec`）
+
+- `iil_all_k_roundtrip`：`K=1..=164` 全长度 iil 编解码与解交织逆。
+- `pc_variant_matrix`：`K=18/19/20/23/25`、`N=128/256`、`n_pc=0/3`、`n_pc_wm=0/1` 组合，干净 SC 还原。
+- `pc_crc_clean_matrix`：`K=18..=25`、`n_pc_wm=0/1` 的 PC+CRC6+CA-SCL。
+- `pc_iil_crc_clean_matrix`：`K=20/25/50/100/164` 的 PC+iil+CRC11 组合。
+- `crc_single_bit_detection_matrix`：CRC6/11/16/24A 对 10 种长度、每一位单比特翻转的检出。
+- `scl_l1_matches_sc_variants`：普通、iil、PC、PC+iil 四类码在随机 LLR 下 SCL L=1 与 SC 一致。
+- `rate_recover_bil_lengths`：`E=0..=1024` 的 BIL 交织/解交织长度，和 `E>=N` 时逐位还原。
+- `triangular_random_roundtrip_1024`：`E=0..=1024` 三角交织逆。
+
+### NR LDPC / 分段 / 速率匹配（`wave-fec`）
+
+- `segment_roundtrip_boundary_matrix`：BG1/BG2 在 `Kcb` 前后（8447/8448/8449、3840/3841）及 C=1/2/3 的编解码。
+- `segmented_layout_and_crc24b_placement`：C>1 时每段 payload、CRC24B、尾段补零、filler 区、单比特 CRC 检出。
+- `rate_match_rv_qm_matrix_clean`：`rv=0..3`、`Qm=2/4/6`、`E=N/2N` 的干净速率匹配解码。
+- `limited_buffer_boundaries`：`Ncb=N-2Z / -1 / N/2 / 1` 的长度与解码边界。
+- `randomized_bg2_roundtrip`：BG2 从 7 到 7000 的 27 个长度，逐段 syndrome 与干净解码。
+
+### OFDM / QAM / 导频（`wave-ofdm`）
+
+- `roundtrip_matrix_random_bins_cp`：`N=32/64/128/256`、`CP=0/8/16/31/32`、全子载波/稀疏子载波的随机回环。
+- `cp_copy_matrix`：多组 `N/CP` 的 CP 精确等于尾部复制。
+- `cfr_matches_direct_dft`：`cfr` 与直接 DFT 频响逐 bin 对上。
+- `random_multipath_equalization_matrix`：6 组随机两径/三径、已知信道迫零均衡恢复 QPSK。
+- `time_average_power_is_one`：含 CP 的时域平均功率量级约束。
+- QAM：`random_all_orders_clean_roundtrip`、`llr_is_linear_in_inverse_variance`、`constellation_points_are_distinct_and_normalized`，以及映射/软解的非法输入 panic 边界。
+- 导频：`pilot_layout_matrix` 覆盖 spacing 2/3/4/5/8/16/32；`scaled_pilot_loopback_is_normalized` 覆盖非单位导频；`random_multipath_estimate_matrix` 覆盖 spacing 2/4/8 的多径估计；`pilot_spacing_too_large_panics` 覆盖构造边界。
+
+### 端到端（`wave-link`）
+
+- `bg1_two_blocks_end_to_end_awgn`：`A=9000`、C=2、逐块审计、AWGN 接收。
+- `bg1_two_blocks_genie_with_larger_fft`：`Nfft=128`、CP=32、两径 genie 接收。
+- `audit_catches_segment_crc_and_filler_mutations`：段 CRC24B 与 filler 区翻转必须被审计发现。
+- `split_e_preserves_total_and_qm_quantization`：`E` 分块总数与 Qm 量化。
+- `link_rejects_out_of_range_ncb`：非法 `Ncb` 的构造边界。
+
+### FTN（`wave-ftn`）
+
+- `autocorrelation_isi_grows_as_tau_falls`：`τ=1/0.95/0.9/0.8/0.7` 的相邻 ISI 单调性。
+- `tau_one_noise_free_cancellation_is_exact`：`τ=1` 无噪声消除零误码。
+- `cancellation_not_worse_than_raw_decisions`：`τ=0.9/0.8` 消除不劣于原始判决。
+- `tau_0_7_error_floor_is_bounded`：已知负结果，`τ=0.7` 的误差地板只锁上限，不伪装成改进。
+- `correlate_length_covers_all_symbols`、`identity_taps_preserve_qpsk_decisions`。
+
+### 底层与硬件（`wave-core` / `wave-simd` / `wave-hw`）
+
+- FFT：`N=1..1024` 多尺寸回环、Parseval、DC/线性性、非 2 幂 panic。
+- RNG/AWGN：种子流独立、`next_f64` 范围、高斯有限性、`sigma=0` 无操作与方差缩放。
+- rRC：窗函数外零、`β` 对称、`sps/span` 抽头长度/峰值矩阵、奇点有限性。
+- 复数：共轭、模平方、乘法、共轭分配律、`AddAssign`。
+- SIMD：i8 `±127` 与标量逐位一致、AVX2 极端 f32、i8 工作区复用清状态。
+- C ABI：空指针全部拒绝、标量批 1/2/3/7/15/17、i8 饱和 LLR、句柄复用、非法 NR `bg/z` 返回空。
+
+## 测试抓到的 bug
+
+`CombPilots::estimate` 的噪声残差原来写成：
+
+```text
+d = grid[pilot_bin] - mean
+```
+
+`mean` 是归一化到单位导频的信道估计，只有 `pilot=1+0j` 时 `grid - mean` 才是噪声。非单位导频（如 `2+0j`、`0-3j`）会把 `pilot-1` 误算成噪声方差。修复后：
+
+```text
+d = grid[pilot_bin] - mean * pilot
+```
+
+对应回归测试：`scaled_pilot_loopback_is_normalized`。
+
+## 新增测试暴露的假设边界（不是 bug）
+
+- `n_pc_wm` 在 38.212 中只有 0/1；构造器还要求最小行重位置数量足够，测试不能任意取 `0..=n_pc`。
+- Polar 速率匹配 `E<N` 时是穿孔；SC 对零 LLR 穿孔码不保证复原，BIL 逆操作测试只对 `E>=N` 要求逐位还原。
+- NR 速率匹配要求 `E` 是 `Qm` 的整数倍。
+- 小码块在极小 `Ncb` 下仍可能靠重复/系统位恢复，不能把“`Ncb=1` 必失败”写成属性。
+- 含 CP 的时域平均功率不等于 `bins/N`；CP 复制尾部会改变权重。
+
+## 仍未覆盖
+
+- Polar rate-1/REP/SPC fast-SCL、PC 辅助路径剪枝、通用早停。
+- `iil+PC+CRC6` 的 UCI 全链路 BLER 读数。
+- `RxResult` 的逐块 LDPC/CRC24B 状态；目前只有整帧 TB CRC。
+- 多帧统计 BLER、HARQ-IR 软合并、`Ncb/TBS_LBRM` 推导。
+- FTN BCJR/MLSE 软检测；`τ=0.7` 的 2–5% 平台仍未打破。
+- 覆盖率工具未接入；测试数来自 `cargo test --list` 的人工统计。
+
+## 复算
+
+```powershell
+$env:RUSTC_WRAPPER=''
+$env:PATH='C:\msys64\mingw64\bin;'+$env:PATH
+$env:RUSTFLAGS='-C debuginfo=0 -C link-arg=-Wl,--no-keep-memory -C link-arg=-Wl,--exclude-all-symbols'
+$env:CARGO_BUILD_JOBS='1'
+$env:CARGO_INCREMENTAL='0'
+$env:CARGO_TARGET_DIR='F:\cargo-target-wave6g'
+& 'C:\Users\lbx13\.cargo\bin\cargo.exe' test --workspace
+```

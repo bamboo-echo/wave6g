@@ -235,4 +235,112 @@ mod tests {
             n * 2
         );
     }
+
+    #[test]
+    fn autocorrelation_isi_grows_as_tau_falls() {
+        let mut previous = 0.0f32;
+        for tau in [1.0f32, 0.95, 0.9, 0.8, 0.7] {
+            let cfg = FtnConfig {
+                tau,
+                ..FtnConfig::default()
+            };
+            let taps = autocorrelation(&cfg, 5);
+            assert!(taps[0] > 0.0, "tau={tau}");
+            let ratio = taps[1].abs() / taps[0];
+            if tau < 1.0 {
+                assert!(ratio > previous, "tau={tau} 的相邻 ISI 没有随压缩增大");
+            } else {
+                assert!(ratio < 1e-2, "tau=1 仍有 {ratio} 的相邻 ISI");
+            }
+            previous = ratio;
+        }
+    }
+
+    #[test]
+    fn tau_one_noise_free_cancellation_is_exact() {
+        let cfg = FtnConfig {
+            tau: 1.0,
+            ..FtnConfig::default()
+        };
+        let mut rng = Rng::new(0x1111);
+        let tx = symbols(400, &mut rng);
+        let waveform = modulate(&tx, &cfg);
+        let correlated = correlate(&waveform, &cfg, 10);
+        let rx = cancel_isi(&correlated.symbols, &correlated.taps);
+        let n = tx.len().min(rx.len());
+        assert_eq!(bit_errors(&tx[..n], &rx[..n]), 0, "τ=1 无噪声应零误码");
+    }
+
+    #[test]
+    fn cancellation_not_worse_than_raw_decisions() {
+        for tau in [0.9f32, 0.8] {
+            let cfg = FtnConfig {
+                tau,
+                ..FtnConfig::default()
+            };
+            let mut rng = Rng::new(0x2222);
+            let tx = symbols(400, &mut rng);
+            let mut waveform = modulate(&tx, &cfg);
+            add_awgn(&mut waveform, 0.05, &mut rng);
+            let correlated = correlate(&waveform, &cfg, 10);
+            let raw = bit_errors(&tx, &correlated.symbols);
+            let cancelled = bit_errors(&tx, &cancel_isi(&correlated.symbols, &correlated.taps));
+            assert!(
+                cancelled <= raw,
+                "tau={tau}: 消除后 {cancelled} 比原始判决 {raw} 更差"
+            );
+        }
+    }
+
+    #[test]
+    fn tau_0_7_error_floor_is_bounded() {
+        // 已知负结果：τ=0.7 时三级判决消除会过消除，误差平台在 2–5%、
+        // 单次可能比原始判决更差。这里只锁住“没有崩”和上限，不伪装成改进。
+        let cfg = FtnConfig {
+            tau: 0.7,
+            ..FtnConfig::default()
+        };
+        let mut rng = Rng::new(0x2222);
+        let tx = symbols(400, &mut rng);
+        let mut waveform = modulate(&tx, &cfg);
+        add_awgn(&mut waveform, 0.05, &mut rng);
+        let correlated = correlate(&waveform, &cfg, 10);
+        let raw = bit_errors(&tx, &correlated.symbols);
+        let cancelled = bit_errors(&tx, &cancel_isi(&correlated.symbols, &correlated.taps));
+        let total = tx.len() * 2;
+        assert!(raw < total * 8 / 100, "τ=0.7 原始判决错误率 {raw}/{total}");
+        assert!(
+            cancelled < total * 8 / 100,
+            "τ=0.7 消除后错误率 {cancelled}/{total}"
+        );
+    }
+
+    #[test]
+    fn correlate_length_covers_all_symbols() {
+        for tau in [1.0f32, 0.9, 0.8, 0.7] {
+            let cfg = FtnConfig {
+                tau,
+                ..FtnConfig::default()
+            };
+            let symbols = [
+                Complex32::new(AMP, AMP),
+                Complex32::new(-AMP, AMP),
+                Complex32::new(AMP, -AMP),
+                Complex32::new(-AMP, -AMP),
+            ];
+            let waveform = modulate(&symbols, &cfg);
+            let correlated = correlate(&waveform, &cfg, 10);
+            assert!(correlated.symbols.len() >= symbols.len(), "tau={tau}");
+            assert_eq!(correlated.taps.len(), 11);
+            assert!(correlated.noise_gain > 0.0);
+        }
+    }
+
+    #[test]
+    fn identity_taps_preserve_qpsk_decisions() {
+        let mut rng = Rng::new(0x3333);
+        let tx = symbols(64, &mut rng);
+        let rx = cancel_isi(&tx, &[1.0]);
+        assert_eq!(bit_errors(&tx, &rx), 0);
+    }
 }

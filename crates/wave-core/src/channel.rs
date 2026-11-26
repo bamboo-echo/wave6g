@@ -86,4 +86,50 @@ mod tests {
         assert!(mean.abs() < 0.02);
         assert!((var - 1.0).abs() < 0.05);
     }
+
+    #[test]
+    fn different_seeds_produce_different_streams() {
+        let mut a = Rng::new(1);
+        let mut b = Rng::new(2);
+        let mut equal = 0usize;
+        for _ in 0..64 {
+            if a.next_u64() == b.next_u64() {
+                equal += 1;
+            }
+        }
+        assert!(equal < 4, "不同种子的流过于相似: {equal}/64 相等");
+    }
+
+    #[test]
+    fn uniform_range_and_gaussian_finiteness() {
+        let mut rng = Rng::new(0x1234_5678);
+        for _ in 0..10_000 {
+            let u = rng.next_f64();
+            assert!((0.0..1.0).contains(&u), "next_f64={u}");
+            assert!(rng.gaussian_f32().is_finite());
+        }
+    }
+
+    #[test]
+    fn awgn_zero_is_noop_and_variance_scales() {
+        let mut rng = Rng::new(0xdead_beef);
+        let original = vec![Complex32::new(1.0, -2.0); 32];
+        let mut x = original.clone();
+        add_awgn(&mut x, 0.0, &mut rng);
+        assert_eq!(x, original);
+
+        let mut samples = vec![Complex32::ZERO; 20_000];
+        add_awgn(&mut samples, 0.5, &mut rng);
+        let mean_re = samples.iter().map(|s| s.re).sum::<f32>() / samples.len() as f32;
+        let mean_im = samples.iter().map(|s| s.im).sum::<f32>() / samples.len() as f32;
+        let var_re = samples.iter().map(|s| s.re * s.re).sum::<f32>()
+            / samples.len() as f32
+            - mean_re * mean_re;
+        let var_im = samples.iter().map(|s| s.im * s.im).sum::<f32>()
+            / samples.len() as f32
+            - mean_im * mean_im;
+        assert!(mean_re.abs() < 0.02 && mean_im.abs() < 0.02);
+        assert!((var_re - 0.25).abs() < 0.02, "var_re={var_re}");
+        assert!((var_im - 0.25).abs() < 0.02, "var_im={var_im}");
+    }
 }

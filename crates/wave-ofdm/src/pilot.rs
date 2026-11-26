@@ -177,7 +177,8 @@ impl CombPilots {
             let mut residual = 0.0f64;
             for grid in grids {
                 for (i, &bin) in self.pilot_bins.iter().enumerate() {
-                    let d = grid[bin - 1] - mean[i];
+                    // mean 是归一化后的信道估计；导频观测应为 mean * pilot。
+                    let d = grid[bin - 1] - mean[i] * self.pilot;
                     residual += f64::from(d.norm2());
                 }
             }
@@ -308,6 +309,90 @@ mod tests {
             "DC 之外每个子载波必须有一个角色"
         );
         assert_eq!(frame.data_symbols(), frame.data_bins().len() * 4);
+    }
+
+    #[test]
+    fn pilot_layout_matrix() {
+        for spacing in [2usize, 3, 4, 5, 8, 16, 32] {
+            for symbols in [1usize, 2, 5] {
+                let frame = CombPilots::new(64, 16, spacing, symbols);
+                let pilots = frame.pilot_bins();
+                let data = frame.data_bins();
+                assert!(pilots.len() >= 2, "spacing={spacing}");
+                assert_eq!(pilots[0], 1);
+                assert!(
+                    pilots.windows(2).all(|w| w[1] - w[0] == spacing),
+                    "spacing={spacing} 导频不等间隔"
+                );
+                assert!(pilots.iter().all(|&b| b > 0 && b < 64));
+                assert!(data.iter().all(|&b| b >= 2 && b < 64));
+                assert!(data.iter().all(|b| !pilots.contains(b)));
+                assert_eq!(pilots.len() + data.len() + 1, 64, "DC/导频/数据覆盖");
+                assert_eq!(frame.data_symbols(), data.len() * symbols);
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_pilot_loopback_is_normalized() {
+        for pilot in [
+            Complex32::new(2.0, 0.0),
+            Complex32::new(0.0, -3.0),
+            Complex32::new(1.0, 1.0),
+        ] {
+            let frame = CombPilots::with_pilot(64, 16, 4, 4, pilot);
+            let mut rng = Rng::new(0x7777_8888);
+            let payload = qpsk(&bits(frame.data_symbols() * 2, &mut rng));
+            let tx = frame.modulate(&payload);
+            let grids = frame.demodulate(&tx);
+            let estimate = frame.estimate(&grids);
+            assert!(estimate.noise_var < 1e-4, "pilot={pilot:?} noise={}", estimate.noise_var);
+            for h in &estimate.h {
+                assert!((h.re - 1.0).abs() < 1e-3 && h.im.abs() < 1e-3, "pilot={pilot:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn random_multipath_estimate_matrix() {
+        let mut rng = Rng::new(0x9999_aaaa);
+        for (spacing, symbols) in [(2usize, 4usize), (4, 8), (8, 4)] {
+            let frame = CombPilots::new(64, 16, spacing, symbols);
+            let taps = [
+                Tap {
+                    delay: 0,
+                    gain: Complex32::new(1.0, 0.0),
+                },
+                Tap {
+                    delay: 1 + spacing % 3,
+                    gain: Complex32::new(0.2, -0.15),
+                },
+                Tap {
+                    delay: 5 + spacing % 4,
+                    gain: Complex32::new(-0.12, 0.08),
+                },
+            ];
+            let payload = qpsk(&bits(frame.data_symbols() * 2, &mut rng));
+            let tx = frame.modulate(&payload);
+            let rx: Vec<_> = tx
+                .iter()
+                .map(|symbol| frame.ofdm().pass_channel(symbol, &taps))
+                .collect();
+            let estimate = frame.estimate(&frame.demodulate(&rx));
+            let truth = frame.genie_estimate(&taps, 0.0);
+            for (i, (a, b)) in estimate.h.iter().zip(&truth.h).enumerate() {
+                assert!(
+                    (a.re - b.re).abs() < 1e-2 && (a.im - b.im).abs() < 1e-2,
+                    "spacing={spacing} symbols={symbols} bin={i}: {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "至少需要两个导频才能插值")]
+    fn pilot_spacing_too_large_panics() {
+        let _ = CombPilots::new(64, 16, 64, 4);
     }
 
     #[test]

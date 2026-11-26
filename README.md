@@ -7,18 +7,19 @@
 
 | crate | 内容 | 状态 |
 |---|---|---|
-| `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 6 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 52 测试 + 实测曲线 |
-| `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 3 测试 + 实测曲线 |
-| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 15 测试 + 实测曲线 |
-| `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、QAM、OFDM/导频、软解、逐级审计、BLER | 4 测试 + 实测曲线 |
-| `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 5 测试 |
-| `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 8 测试 |
+| `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 18 测试 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 65 测试 + 实测曲线 |
+| `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 9 测试 + 实测曲线 |
+| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 31 测试 + 实测曲线 |
+| `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、QAM、OFDM/导频、软解、逐级审计、BLER | 9 测试 + 实测曲线 |
+| `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 9 测试 |
+| `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 11 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
 
 **没有做**：LDPC `Ncb` 从 TBS_LBRM 自动推导与多 RV 软合并、Polar 的 rate-1/REP/SPC
 fast 节点与通用早停、OFDM 的时变信道跟踪与同步/CFO、OTFS、GPU 内核、真实 FPGA 比特流。
-见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"。
+见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"，
+以及 `docs/testing-matrix.md` 的测试覆盖、已抓 bug 与仍未覆盖边界。
 
 ## 读数（同机，release）
 

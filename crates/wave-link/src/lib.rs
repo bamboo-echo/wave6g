@@ -472,5 +472,137 @@ mod tests {
         assert!(out.tb_crc_ok, "BG2 小码块端到端失败: {out:?}");
         assert_eq!(out.tb.as_deref(), Some(payload(276, 0xabcd).as_slice()));
     }
+
+    #[test]
+    fn bg1_two_blocks_end_to_end_awgn() {
+        let cfg = LinkConfig {
+            bg: BaseGraph::Bg1,
+            tb_bits: 9000,
+            modulation: Modulation::Qpsk,
+            fft: 64,
+            cp: 16,
+            pilot_spacing: 4,
+            ofdm_symbols: 160,
+            ncb: 0,
+            rv: 0,
+            iters: 24,
+        };
+        let link = Link::new(cfg);
+        assert_eq!(link.segmenter().c(), 2);
+        assert!(link.segmenter().has_block_crc());
+        assert_eq!(link.e_per_block().len(), 2);
+        let probe = link.transmit(&payload(9000, 7));
+        assert_eq!(
+            link.e_per_block().iter().sum::<usize>(),
+            probe.coded_bits.len()
+        );
+        let tb = payload(9000, 0x9000);
+        let tx = link.transmit(&tb);
+        let audit = link.audit(&tx);
+        assert!(audit.all(), "两段发送审计失败: {audit:?}");
+        assert_eq!(tx.infos.len(), 2);
+        assert_eq!(tx.codewords.len(), 2);
+        assert_eq!(tx.matched.len(), 2);
+        let mut rng = Rng::new(0x9001);
+        let rx = link.propagate(&tx, &[], 1.0e-4, &mut rng);
+        let out = link.receive(&tx, &rx, Estimator::Pilot, 1.0e-4);
+        assert!(out.tb_crc_ok, "两段 AWGN 应通过 TB CRC: {out:?}");
+        assert_eq!(out.tb.as_deref(), Some(tb.as_slice()));
+        assert!(!out.bler);
+    }
+
+    #[test]
+    fn bg1_two_blocks_genie_with_larger_fft() {
+        let cfg = LinkConfig {
+            bg: BaseGraph::Bg1,
+            tb_bits: 9000,
+            modulation: Modulation::Qpsk,
+            fft: 128,
+            cp: 32,
+            pilot_spacing: 4,
+            ofdm_symbols: 128,
+            ncb: 0,
+            rv: 2,
+            iters: 24,
+        };
+        let link = Link::new(cfg);
+        assert_eq!(link.segmenter().c(), 2);
+        let tb = payload(9000, 0x9002);
+        let tx = link.transmit(&tb);
+        assert!(link.audit(&tx).all());
+        let taps = [
+            Tap {
+                delay: 0,
+                gain: Complex32::new(1.0, 0.0),
+            },
+            Tap {
+                delay: 5,
+                gain: Complex32::new(0.3, -0.1),
+            },
+        ];
+        let mut rng = Rng::new(0x9003);
+        let rx = link.propagate(&tx, &taps, 0.01, &mut rng);
+        let out = link.receive(&tx, &rx, Estimator::Genie(&taps), 0.01);
+        assert!(out.tb_crc_ok, "128 FFT 两段 genie 应通过: {out:?}");
+        assert_eq!(out.tb.as_deref(), Some(tb.as_slice()));
+    }
+
+    #[test]
+    fn audit_catches_segment_crc_and_filler_mutations() {
+        let cfg = LinkConfig {
+            bg: BaseGraph::Bg1,
+            tb_bits: 9000,
+            modulation: Modulation::Qpsk,
+            fft: 64,
+            cp: 16,
+            pilot_spacing: 4,
+            ofdm_symbols: 160,
+            ncb: 0,
+            rv: 0,
+            iters: 24,
+        };
+        let link = Link::new(cfg);
+        let mut tx = link.transmit(&payload(9000, 0x9004));
+        assert!(link.audit(&tx).all());
+        tx.infos[1][37] ^= 1;
+        let audit = link.audit(&tx);
+        assert!(!audit.segment_crc_ok, "段 1 的 CRC24B 位翻转应被发现");
+        assert!(!audit.all());
+        let mut tx = link.transmit(&payload(9000, 0x9005));
+        let filler_start = link.segmenter().filler_start(0);
+        tx.infos[0][filler_start] ^= 1;
+        let audit = link.audit(&tx);
+        assert!(!audit.filler_ok, "filler 非零应被发现");
+        assert!(!audit.all());
+    }
+
+    #[test]
+    fn split_e_preserves_total_and_qm_quantization() {
+        for c in 1..=4usize {
+            for qm in [2usize, 4, 6] {
+                for units in [1usize, 2, 3, 7, 16, 47 * 22] {
+                    let total = units * qm;
+                    let e = split_e(total, c, qm);
+                    assert_eq!(e.len(), c);
+                    assert_eq!(e.iter().sum::<usize>(), total, "c={c} qm={qm}");
+                    assert!(e.iter().all(|&x| x % qm == 0), "c={c} qm={qm}");
+                }
+                for total in [0usize, qm, 2 * qm + qm / 2] {
+                    if total % qm == 0 {
+                        let e = split_e(total, c, qm);
+                        assert_eq!(e.iter().sum::<usize>(), total);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "Ncb 超出可用缓冲")]
+    fn link_rejects_out_of_range_ncb() {
+        let mut cfg = awgn_cfg();
+        cfg.ncb = 10_000_000;
+        let _ = Link::new(cfg);
+    }
 }
 

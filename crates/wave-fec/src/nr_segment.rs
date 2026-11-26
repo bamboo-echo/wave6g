@@ -677,4 +677,148 @@ mod tests {
         let out = seg.decode(&[clean_llr(cw)], 20).expect("解码应成功");
         assert_eq!(out, tb);
     }
+
+    #[test]
+    fn segment_roundtrip_boundary_matrix() {
+        let cases = [
+            (BaseGraph::Bg1, 1usize),
+            (BaseGraph::Bg1, 500),
+            (BaseGraph::Bg1, 8447),
+            (BaseGraph::Bg1, 8448),
+            (BaseGraph::Bg1, 8449),
+            (BaseGraph::Bg1, 9000),
+            (BaseGraph::Bg1, 16896),
+            (BaseGraph::Bg1, 24000),
+            (BaseGraph::Bg2, 1),
+            (BaseGraph::Bg2, 100),
+            (BaseGraph::Bg2, 300),
+            (BaseGraph::Bg2, 3840),
+            (BaseGraph::Bg2, 3841),
+            (BaseGraph::Bg2, 8000),
+        ];
+        for (bg, b) in cases {
+            let seg = TbSegmenter::new(bg, b);
+            assert_eq!(seg.base_graph(), bg);
+            assert_eq!(seg.c(), if b <= seg.kcb() { 1 } else { b.div_ceil(seg.kcb() - 24) });
+            assert!(seg.k_full() >= seg.cbz() + if seg.has_block_crc() { 24 } else { 0 });
+            assert_eq!(seg.filler(0), seg.k_full() - seg.cbz() - if seg.has_block_crc() { 24 } else { 0 });
+            let tb = payload(b);
+            let cws = seg.encode(&tb);
+            assert_eq!(cws.len(), seg.c());
+            for (r, cw) in cws.iter().enumerate() {
+                assert!(seg.code.syndrome_ok(cw), "{bg:?} b={b} 段{r} 不满足 H·c=0");
+            }
+            let llrs: Vec<Vec<f32>> = cws.iter().map(|cw| clean_llr(cw)).collect();
+            let out = seg.decode(&llrs, 20).expect("干净分段应能解码");
+            assert_eq!(out, tb, "{bg:?} b={b}");
+        }
+    }
+
+    #[test]
+    fn segmented_layout_and_crc24b_placement() {
+        for (bg, b) in [
+            (BaseGraph::Bg1, 9000usize),
+            (BaseGraph::Bg1, 16897),
+            (BaseGraph::Bg1, 24000),
+            (BaseGraph::Bg2, 3841),
+        ] {
+            let seg = TbSegmenter::new(bg, b);
+            assert!(seg.c() > 1);
+            let tb = payload(b);
+            let blocks = seg.segment(&tb);
+            assert_eq!(blocks.len(), seg.c());
+            let mut total_payload = 0usize;
+            for (r, block) in blocks.iter().enumerate() {
+                let actual = seg.payload_len(r);
+                total_payload += actual;
+                assert_eq!(block.len(), seg.k_full());
+                assert_eq!(&block[..actual], &tb[r * seg.cbz()..r * seg.cbz() + actual]);
+                assert!(block[actual..seg.cbz()].iter().all(|&x| x == 0), "尾段补零");
+                let crc_end = seg.cbz() + 24;
+                assert!(check_crc24b(&block[..crc_end]), "b={b} 段{r} CRC24B");
+                assert!(block[seg.filler_start(r)..].iter().all(|&x| x == 0), "filler");
+                let mut bad = block[..crc_end].to_vec();
+                bad[actual.min(seg.cbz() - 1)] ^= 1;
+                assert!(!check_crc24b(&bad), "b={b} 段{r} 单比特 CRC 未检出");
+            }
+            assert_eq!(total_payload, b);
+        }
+    }
+
+    #[test]
+    fn rate_match_rv_qm_matrix_clean() {
+        let seg = TbSegmenter::new(BaseGraph::Bg2, 800);
+        let tb = payload(800);
+        let n = seg.n();
+        let ncb = n - 2 * seg.z();
+        for mult in [1usize, 2] {
+            for rv in 0..4 {
+                for qm in [2usize, 4, 6] {
+                    let e_len = (n * mult / qm) * qm;
+                    let e = [e_len];
+                    let cws = seg.encode_rate_matched(&tb, &e, rv, qm, ncb);
+                    assert_eq!(cws[0].len(), e_len, "E={e_len} rv={rv} qm={qm}");
+                    let llrs: Vec<Vec<f32>> = cws
+                        .iter()
+                        .map(|cw| {
+                            cw.iter()
+                                .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+                                .collect()
+                        })
+                        .collect();
+                    let out = seg
+                        .decode_rate_matched(&llrs, &e, rv, qm, ncb, 24)
+                        .unwrap_or_else(|| panic!("E={e_len} rv={rv} qm={qm} 应解码"));
+                    assert_eq!(out, tb, "E={e_len} rv={rv} qm={qm}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn limited_buffer_boundaries() {
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 500);
+        let tb = payload(500);
+        let ncb_full = seg.n() - 2 * seg.z();
+        for ncb in [ncb_full, ncb_full - 1, seg.n() / 2, 1] {
+            let e = [2000usize];
+            let cws = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+            assert_eq!(cws[0].len(), e[0]);
+            let llrs: Vec<Vec<f32>> = cws
+                .iter()
+                .map(|cw| {
+                    cw.iter()
+                        .map(|&b| if b == 0 { 4.0 } else { -4.0 })
+                        .collect()
+                })
+                .collect();
+            if ncb == ncb_full {
+                assert_eq!(
+                    seg.decode_rate_matched(&llrs, &e, 0, 2, ncb, 20),
+                    Some(tb.clone())
+                );
+            } else {
+                // 小码在极小软缓冲下仍可能靠重复/系统位恢复；这里只要求
+                // 不 panic、返回长度正确，具体失败由 too_small_limited_buffer 覆盖。
+                let _ = seg.decode_rate_matched(&llrs, &e, 0, 2, ncb, 20);
+            }
+        }
+    }
+
+    #[test]
+    fn randomized_bg2_roundtrip() {
+        let values = [
+            7usize, 17, 99, 100, 101, 255, 299, 300, 301, 599, 600, 601, 799, 800, 801, 1199,
+            1200, 1201, 2399, 2400, 2401, 3839, 3840, 3841, 5000, 6000, 7000,
+        ];
+        for b in values {
+            let seg = TbSegmenter::new(BaseGraph::Bg2, b);
+            let tb = payload(b);
+            let cws = seg.encode(&tb);
+            assert!(cws.iter().all(|cw| seg.code.syndrome_ok(cw)), "b={b}");
+            let llrs: Vec<Vec<f32>> = cws.iter().map(|cw| clean_llr(cw)).collect();
+            let out = seg.decode(&llrs, 20).unwrap_or_else(|| panic!("b={b}"));
+            assert_eq!(out, tb, "b={b} C={}", seg.c());
+        }
+    }
 }

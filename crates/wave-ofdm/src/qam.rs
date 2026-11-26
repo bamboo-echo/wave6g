@@ -211,6 +211,80 @@ mod tests {
         );
     }
 
+    #[test]
+    fn random_all_orders_clean_roundtrip() {
+        let mut state = 0x1234_5678u32;
+        for m in [Modulation::Qpsk, Modulation::Qam16, Modulation::Qam64] {
+            for frame in 0..4 {
+                let bits: Vec<u8> = (0..m.bits_per_symbol() * 1024)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        u8::from((state >> 31) & 1 == 1)
+                    })
+                    .collect();
+                let symbols = map_bits(&bits, m);
+                let llr = demap_llr(&symbols, 0.001, m);
+                for (i, (&b, &l)) in bits.iter().zip(&llr).enumerate() {
+                    assert_eq!(b == 0, l >= 0.0, "{m:?} frame={frame} bit={i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn llr_is_linear_in_inverse_variance() {
+        let mut state = 0x0bad_f00du32;
+        for m in [Modulation::Qpsk, Modulation::Qam16, Modulation::Qam64] {
+            let bits: Vec<u8> = (0..m.bits_per_symbol() * 64)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    u8::from((state >> 31) & 1 == 1)
+                })
+                .collect();
+            let symbols = map_bits(&bits, m);
+            let llr_1 = demap_llr(&symbols, 1.0, m);
+            let llr_4 = demap_llr(&symbols, 0.25, m);
+            for (i, (a, b)) in llr_1.iter().zip(&llr_4).enumerate() {
+                assert!(
+                    (b - 4.0 * a).abs() <= 1e-5 * (1.0 + b.abs()),
+                    "{m:?} bit={i}: {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn constellation_points_are_distinct_and_normalized() {
+        for m in [Modulation::Qpsk, Modulation::Qam16, Modulation::Qam64] {
+            let points: Vec<Complex32> = (0..m.order()).map(|p| point(p, m)).collect();
+            let mut min_dist = f32::INFINITY;
+            for i in 0..points.len() {
+                for j in i + 1..points.len() {
+                    min_dist = min_dist.min((points[i] - points[j]).norm2().sqrt());
+                }
+            }
+            assert!(min_dist > 0.05, "{m:?} 最小距离 {min_dist}");
+            let avg: f32 = points.iter().map(|p| p.norm2()).sum::<f32>() / points.len() as f32;
+            assert!((avg - 1.0).abs() < 1e-6, "{m:?} 平均功率 {avg}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "比特数必须是每符号比特数的整数倍")]
+    fn map_bits_rejects_partial_symbol() {
+        let _ = map_bits(&[0, 1, 1], Modulation::Qam16);
+    }
+
+    #[test]
+    #[should_panic(expected = "噪声方差必须为正")]
+    fn demap_rejects_nonpositive_variance() {
+        let _ = demap_llr(&[Complex32::new(1.0, 0.0)], 0.0, Modulation::Qpsk);
+    }
+
     fn erfc(x: f64) -> f64 {
         // Numerical Recipes 近似，绝对误差 < 1.2e-7。
         let z = x.abs();

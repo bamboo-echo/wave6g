@@ -230,6 +230,162 @@ mod tests {
         }
     }
 
+    fn random_complex(rng: &mut Rng) -> Complex32 {
+        Complex32::new(
+            rng.gaussian_f32(),
+            rng.gaussian_f32(),
+        )
+    }
+
+    #[test]
+    fn roundtrip_matrix_random_bins_cp() {
+        let cases: Vec<(usize, usize, Vec<usize>)> = vec![
+            (32, 0, (1..32).collect()),
+            (32, 31, (1..32).collect()),
+            (64, 8, vec![1, 3, 5, 7, 31, 63]),
+            (128, 16, (1..128).filter(|b| b % 2 == 0).collect()),
+            (256, 32, (1..256).filter(|b| b % 4 != 0).collect()),
+        ];
+        let mut rng = Rng::new(0x0f0f_2026);
+        for (n, cp, bins) in cases {
+            let ofdm = Ofdm::with_bins(n, cp, bins);
+            assert_eq!(ofdm.symbol_len(), n + cp);
+            for frame in 0..3 {
+                let symbols: Vec<Complex32> = (0..ofdm.bins().len())
+                    .map(|_| random_complex(&mut rng))
+                    .collect();
+                let time = ofdm.modulate(&symbols);
+                let back = ofdm.demodulate(&time);
+                assert_eq!(back.len(), symbols.len());
+                for (i, (a, b)) in symbols.iter().zip(&back).enumerate() {
+                    assert!(
+                        (a.re - b.re).abs() < 5e-4 && (a.im - b.im).abs() < 5e-4,
+                        "n={n} cp={cp} frame={frame} bin={i}: {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cp_copy_matrix() {
+        let mut rng = Rng::new(0x2222_3333);
+        for (n, cp) in [(16usize, 1usize), (32, 4), (32, 8), (64, 16), (128, 32)] {
+            let ofdm = Ofdm::new(n, cp);
+            let symbols: Vec<Complex32> = (0..ofdm.bins().len())
+                .map(|_| random_complex(&mut rng))
+                .collect();
+            let time = ofdm.modulate(&symbols);
+            for k in 0..cp {
+                assert_eq!(time[k], time[n + k], "n={n} cp={cp} k={k}");
+            }
+        }
+    }
+
+    #[test]
+    fn time_average_power_is_one() {
+        let mut rng = Rng::new(0x4444_5555);
+        for n in [32usize, 64, 128] {
+            let ofdm = Ofdm::new(n, n / 4);
+            let bits: Vec<u8> = (0..2 * ofdm.bins().len())
+                .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                .collect();
+            let symbols = map_bits(&bits, Modulation::Qpsk);
+            let time = ofdm.modulate(&symbols);
+            let avg = time.iter().map(|s| s.norm2()).sum::<f32>() / time.len() as f32;
+            let expected = ofdm.bins().len() as f32 / n as f32;
+            // CP 复制尾部会改变含 CP 的平均功率，只断言量级仍在 1 附近。
+            assert!(
+                (0.9..=1.05).contains(&avg),
+                "n={n} 时域平均功率 {avg}，数据子载波占比 {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn cfr_matches_direct_dft() {
+        let ofdm = Ofdm::new(64, 16);
+        let taps = [
+            Tap {
+                delay: 0,
+                gain: Complex32::new(1.0, 0.0),
+            },
+            Tap {
+                delay: 2,
+                gain: Complex32::new(0.3, -0.1),
+            },
+            Tap {
+                delay: 7,
+                gain: Complex32::new(-0.2, 0.4),
+            },
+        ];
+        let h = ofdm.cfr(&taps);
+        for (i, &bin) in ofdm.bins().iter().enumerate() {
+            let direct: Complex32 = taps
+                .iter()
+                .map(|t| {
+                    let phase = -2.0 * core::f32::consts::PI * (bin * t.delay) as f32
+                        / ofdm.n() as f32;
+                    Complex32::new(phase.cos(), phase.sin()) * t.gain
+                })
+                .fold(Complex32::ZERO, |a, b| a + b);
+            assert!(
+                (h[i].re - direct.re).abs() < 1e-5 && (h[i].im - direct.im).abs() < 1e-5,
+                "bin={bin}: {:?} vs {:?}",
+                h[i],
+                direct
+            );
+        }
+    }
+
+    #[test]
+    fn random_multipath_equalization_matrix() {
+        let mut rng = Rng::new(0x6666_7777);
+        for frame in 0..6 {
+            let ofdm = Ofdm::new(64, 16);
+            let taps = [
+                Tap {
+                    delay: 0,
+                    gain: Complex32::new(1.0, 0.0),
+                },
+                Tap {
+                    delay: 1 + frame % 4,
+                    gain: Complex32::new(0.1 + 0.03 * frame as f32, -0.05),
+                },
+                Tap {
+                    delay: 5 + frame % 3,
+                    gain: Complex32::new(-0.08, 0.02 + 0.01 * frame as f32),
+                },
+            ];
+            let bits: Vec<u8> = (0..2 * ofdm.bins().len())
+                .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                .collect();
+            let symbols = map_bits(&bits, Modulation::Qpsk);
+            let time = ofdm.modulate(&symbols);
+            let received = ofdm.pass_channel(&time, &taps);
+            let equalized = ofdm.demodulate_equalized(&received, &taps);
+            for (i, (a, b)) in symbols.iter().zip(&equalized).enumerate() {
+                assert!(
+                    (a.re - b.re).abs() < 2e-3 && (a.im - b.im).abs() < 2e-3,
+                    "frame={frame} bin={i}: {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "子载波越界")]
+    fn with_bins_rejects_out_of_range() {
+        let _ = Ofdm::with_bins(64, 16, vec![1, 2, 64]);
+    }
+
+    #[test]
+    #[should_panic(expected = "符号数必须等于数据子载波数")]
+    fn modulate_rejects_wrong_symbol_count() {
+        let ofdm = Ofdm::new(32, 8);
+        let _ = ofdm.modulate(&[Complex32::new(0.0, 0.0)]);
+    }
+
     #[test]
     fn qpsk_awgn_ber_matches_theory() {
         let ofdm = Ofdm::new(64, 16);

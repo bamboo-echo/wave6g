@@ -359,5 +359,29 @@ mod tests {
             assert_eq!(out.converged[b], reference.converged, "第 {b} 条收敛标志");
         }
     }
+
+    #[test]
+    fn avx2_extreme_f32_matches_scalar() {
+        if !avx2_available() {
+            return;
+        }
+        let code = NrCode::new(BaseGraph::Bg1, 64);
+        let mut llrs = Vec::new();
+        for _ in 0..NR_BATCH {
+            let cw = code.encode(&info(code.k()));
+            llrs.push(
+                cw.iter()
+                    .map(|&bit| if bit == 0 { 1.0e6 } else { -1.0e6 })
+                    .collect::<Vec<f32>>(),
+            );
+        }
+        let mut scratch = NrAvx2Scratch::new(BaseGraph::Bg1, 64);
+        let out = scratch.decode_f32(&llrs, 20);
+        for b in 0..NR_BATCH {
+            let reference = code.decode_f32(&llrs[b], 20);
+            assert_eq!(out.bits_of(b), reference.bits, "极端 LLR 第 {b} 条");
+            assert_eq!(out.converged[b], reference.converged);
+        }
+    }
 }
 

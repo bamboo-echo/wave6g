@@ -1231,6 +1231,182 @@ mod tests {
     }
 
     #[test]
+    fn iil_all_k_roundtrip() {
+        for k in 1..=164usize {
+            let code = PolarCode::new_iil(k, 256);
+            let info = payload(k);
+            let cw = code.encode(&info);
+            let llr: Vec<f32> = cw
+                .iter()
+                .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+                .collect();
+            assert_eq!(code.decode_sc(&llr), info, "iil K={k}");
+            let interleaved = precode_interleave(&info);
+            assert_eq!(precode_deinterleave(&interleaved), info, "iil 逆 K={k}");
+        }
+    }
+
+    #[test]
+    fn pc_variant_matrix() {
+        for k in [18usize, 19, 20, 23, 25] {
+            for n in [128usize, 256] {
+                for n_pc in [0usize, 3] {
+                    // 38.212 的 n_pc_wm 只有 0/1；构造器也要求最小行重位置足够。
+                    for n_pc_wm in [0usize, 1] {
+                        if n_pc_wm > n_pc {
+                            continue;
+                        }
+                        let code = PolarCode::new_pc(k, n, n_pc, n_pc_wm);
+                        assert_eq!(code.data_positions().len(), k);
+                        assert_eq!(code.pc_positions().len(), n_pc);
+                        assert_eq!(code.info_positions().len(), k + n_pc);
+                        let info = payload(k);
+                        let cw = code.encode(&info);
+                        let llr: Vec<f32> = cw
+                            .iter()
+                            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+                            .collect();
+                        assert_eq!(
+                            code.decode_sc(&llr),
+                            info,
+                            "k={k} n={n} n_pc={n_pc} wm={n_pc_wm}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pc_crc_clean_matrix() {
+        for k in 18..=25usize {
+            for n_pc_wm in [0usize, 1] {
+                let code = PolarCode::new_pc(k, 128, 3, n_pc_wm);
+                let info = payload(k - 6);
+                let cw = code.encode_crc6(&info);
+                let llr: Vec<f32> = cw
+                    .iter()
+                    .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+                    .collect();
+                assert_eq!(
+                    code.decode_scl_crc6(&llr, 4).expect("PC+CRC6"),
+                    info,
+                    "k={k} wm={n_pc_wm}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pc_iil_crc_clean_matrix() {
+        for k in [20usize, 25, 50, 100, 164] {
+            for n_pc_wm in [0usize, 1] {
+                let code = PolarCode::new_pc_iil(k, 256, 3, n_pc_wm);
+                let info = payload(k - 11);
+                let cw = code.encode_crc11(&info);
+                let llr: Vec<f32> = cw
+                    .iter()
+                    .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+                    .collect();
+                assert_eq!(
+                    code.decode_scl_crc11(&llr, 4).expect("PC+iil+CRC11"),
+                    info,
+                    "K={k} wm={n_pc_wm}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crc_single_bit_detection_matrix() {
+        for len in [1usize, 2, 3, 7, 8, 15, 16, 17, 31, 100] {
+            let bits = payload(len);
+            for (crc_len, appended, check) in [
+                (6usize, append_crc6(&bits), check_crc6 as fn(&[u8]) -> bool),
+                (11, append_crc11(&bits), check_crc11),
+                (16, append_crc16(&bits), check_crc16),
+                (24, append_crc24a(&bits), check_crc24a),
+            ] {
+                assert!(check(&appended), "len={len} CRC{crc_len} 基线");
+                assert_eq!(appended.len(), len + crc_len);
+                for i in 0..appended.len() {
+                    let mut bad = appended.clone();
+                    bad[i] ^= 1;
+                    assert!(!check(&bad), "len={len} CRC{crc_len} 位{i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scl_l1_matches_sc_variants() {
+        let mut rng = wave_core::Rng::new(0x5151_2026);
+        let cases = [
+            PolarCode::new(100, 512),
+            PolarCode::new_iil(100, 512),
+            PolarCode::new_pc(20, 128, 3, 1),
+            PolarCode::new_pc_iil(100, 256, 3, 0),
+        ];
+        for code in cases {
+            let info = payload(code.k());
+            let cw = code.encode(&info);
+            for _ in 0..8 {
+                let llr: Vec<f32> = cw
+                    .iter()
+                    .map(|&b| {
+                        let base = if b == 0 { 4.0 } else { -4.0 };
+                        base + rng.gaussian_f32() * 2.0
+                    })
+                    .collect();
+                assert_eq!(
+                    code.decode_sc(&llr),
+                    code.decode_scl(&llr, 1),
+                    "k={} n={} pc={} iil={}",
+                    code.k(),
+                    code.n(),
+                    code.n_pc(),
+                    code.iil()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rate_recover_bil_lengths() {
+        let code = PolarCode::new(100, 512);
+        let cw = code.encode(&payload(100));
+        for e_len in 0..=1024usize {
+            let e = code.rate_match_bil(&cw, e_len);
+            assert_eq!(e.len(), e_len);
+            let llr: Vec<f32> = e
+                .iter()
+                .map(|&b| if b == 0 { 2.0 } else { -2.0 })
+                .collect();
+            assert_eq!(code.rate_recover_bil(&llr, e_len).len(), 512, "E={e_len}");
+        }
+        // E<N 时速率匹配会穿孔，零 LLR 的 SC 解码不保证复原；
+        // 这里只要求 E>=N 的完整/重复场景逐位复原。
+        for e_len in [512usize, 600, 800, 1024] {
+            let e = code.rate_match_bil(&cw, e_len);
+            let llr: Vec<f32> = e
+                .iter()
+                .map(|&b| if b == 0 { 4.0 } else { -4.0 })
+                .collect();
+            let recovered = code.rate_recover_bil(&llr, e_len);
+            assert_eq!(code.decode_sc(&recovered), payload(100), "E={e_len}");
+        }
+    }
+
+    #[test]
+    fn triangular_random_roundtrip_1024() {
+        for e_len in 0..=1024usize {
+            let e = payload(e_len);
+            let f = triangular_interleave_bits(&e);
+            assert_eq!(triangular_deinterleave_bits(&f), e, "E={e_len}");
+        }
+    }
+
+    #[test]
     fn crc16_roundtrip() {
         let code = PolarCode::new(128, 256);
         let info = payload(112);

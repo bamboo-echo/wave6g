@@ -402,4 +402,61 @@ mod tests {
             assert_eq!(out.converged[b], scalar.converged);
         }
     }
+
+    #[test]
+    fn i8_extreme_llrs_match_scalar() {
+        if !avx2_available() {
+            return;
+        }
+        let code = NrCode::new(BaseGraph::Bg1, 64);
+        let n = code.n();
+        let mut flat = vec![0i8; NR_I8_BATCH * n];
+        for b in 0..NR_I8_BATCH {
+            let cw = code.encode(&info(code.k(), 100 + b));
+            for v in 0..n {
+                flat[b * n + v] = if cw[v] == 0 { 127 } else { -127 };
+            }
+        }
+        let mut scratch = NrI8Scratch::new(BaseGraph::Bg1, 64);
+        let out = scratch.decode_i8_flat(&flat, 20);
+        for b in 0..NR_I8_BATCH {
+            let scalar = code.decode_i8(&flat[b * n..(b + 1) * n], 20);
+            assert_eq!(out.bits_of(b), scalar.bits, "±127 第 {b} 条");
+            assert_eq!(out.converged[b], scalar.converged);
+        }
+    }
+
+    #[test]
+    fn i8_scratch_reuse_clears_state() {
+        if !avx2_available() {
+            return;
+        }
+        let code = NrCode::new(BaseGraph::Bg2, 32);
+        let n = code.n();
+        let mut a = vec![0i8; NR_I8_BATCH * n];
+        let mut b = vec![0i8; NR_I8_BATCH * n];
+        for lane in 0..NR_I8_BATCH {
+            let cw_a = code.encode(&info(code.k(), lane));
+            let cw_b = code.encode(&info(code.k(), 50 + lane));
+            for v in 0..n {
+                a[lane * n + v] = if cw_a[v] == 0 { 12 } else { -12 };
+                b[lane * n + v] = if cw_b[v] == 0 { -7 } else { 7 };
+            }
+        }
+        let mut scratch = NrI8Scratch::new(BaseGraph::Bg2, 32);
+        let first: Vec<Vec<u8>> = {
+            let out = scratch.decode_i8_flat(&a, 20);
+            (0..NR_I8_BATCH).map(|lane| out.bits_of(lane).to_vec()).collect()
+        };
+        let second: Vec<Vec<u8>> = {
+            let out = scratch.decode_i8_flat(&b, 20);
+            (0..NR_I8_BATCH).map(|lane| out.bits_of(lane).to_vec()).collect()
+        };
+        for lane in 0..NR_I8_BATCH {
+            let scalar_a = code.decode_i8(&a[lane * n..(lane + 1) * n], 20);
+            let scalar_b = code.decode_i8(&b[lane * n..(lane + 1) * n], 20);
+            assert_eq!(first[lane], scalar_a.bits, "第一批 lane={lane}");
+            assert_eq!(second[lane], scalar_b.bits, "复用后 lane={lane}");
+        }
+    }
 }

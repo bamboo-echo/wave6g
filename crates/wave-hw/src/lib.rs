@@ -632,4 +632,152 @@ mod tests {
         let rc = unsafe { wave_ldpc_encode(std::ptr::null(), std::ptr::null_mut()) };
         assert_eq!(rc, -2);
     }
+
+    #[test]
+    fn null_handles_and_buffers_are_rejected() {
+        // SAFETY: 空指针是这些 FFI 入口定义好的错误输入。
+        unsafe {
+            assert_eq!(
+                wave_ldpc_decode_f32(std::ptr::null(), std::ptr::null_mut(), 10),
+                -2
+            );
+            assert_eq!(
+                wave_ldpc_decode_i8(std::ptr::null(), std::ptr::null_mut(), 10),
+                -2
+            );
+            assert_eq!(
+                wave_batch_decode_i8(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    10,
+                    std::ptr::null_mut()
+                ),
+                -2
+            );
+            assert_eq!(wave_batch_size(std::ptr::null()), 0);
+            assert_eq!(wave_batch_backend(std::ptr::null()), BACKEND_SCALAR);
+            assert!(wave_batch_new(0).is_null());
+            wave_batch_free(std::ptr::null_mut());
+            #[cfg(target_arch = "x86_64")]
+            {
+                assert!(wave_nr_batch_new(3, 64).is_null());
+                assert!(wave_nr_batch_new(1, 0).is_null());
+                assert_eq!(wave_nr_batch_n(std::ptr::null()), 0);
+                assert_eq!(wave_nr_batch_k(std::ptr::null()), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_batch_sizes_roundtrip() {
+        for batch in [1usize, 2, 3, 7, 15, 17] {
+            let mut infos = Vec::new();
+            let mut flat = vec![0i8; batch * N];
+            for b in 0..batch {
+                let info: Vec<u8> =
+                    (0..K).map(|i| u8::from((i * 11 + b * 5) % 9 < 4)).collect();
+                let cw = encode(&info);
+                for v in 0..N {
+                    flat[b * N + v] = if cw[v] == 0 { 16 } else { -16 };
+                }
+                infos.push(info);
+            }
+            // SAFETY: 长度按契约给足；句柄由 wave_batch_new 创建。
+            unsafe {
+                let handle = wave_batch_new(batch as u32);
+                assert!(!handle.is_null(), "batch={batch}");
+                assert_eq!(wave_batch_size(handle), batch as u32);
+                if batch != AVX2_BATCH {
+                    assert_eq!(wave_batch_backend(handle), BACKEND_SCALAR);
+                }
+                let mut out = vec![0u8; batch * N];
+                let mut converged = vec![0u8; batch];
+                let rc = wave_batch_decode_i8(
+                    handle,
+                    flat.as_ptr(),
+                    out.as_mut_ptr(),
+                    20,
+                    converged.as_mut_ptr(),
+                );
+                assert_eq!(rc, 0, "batch={batch}");
+                for b in 0..batch {
+                    assert_eq!(converged[b], 1, "batch={batch} lane={b}");
+                    assert_eq!(&out[b * N..b * N + K], &infos[b][..]);
+                }
+                wave_batch_free(handle);
+            }
+        }
+    }
+
+    #[test]
+    fn ffi_i8_saturated_llrs_decode() {
+        let mut info = [0u8; K];
+        for (i, bit) in info.iter_mut().enumerate() {
+            *bit = u8::from(i % 4 == 0);
+        }
+        let codeword = encode(&info);
+        let llr: Vec<i8> = codeword
+            .iter()
+            .map(|&bit| if bit == 0 { 127 } else { -127 })
+            .collect();
+        let mut decoded = [0u8; N];
+        // SAFETY: 数组长度满足契约。
+        let rc = unsafe { wave_ldpc_decode_i8(llr.as_ptr(), decoded.as_mut_ptr(), 20) };
+        assert_eq!(rc, 1);
+        assert_eq!(&decoded[..K], &info[..]);
+    }
+
+    #[test]
+    fn batch_handle_reuse_is_stateless() {
+        let batch = 3usize;
+        let mut flat_a = vec![0i8; batch * N];
+        let mut flat_b = vec![0i8; batch * N];
+        for b in 0..batch {
+            let info_a: Vec<u8> =
+                (0..K).map(|i| u8::from((i + b) % 3 == 0)).collect();
+            let info_b: Vec<u8> =
+                (0..K).map(|i| u8::from((i * 5 + b) % 7 == 0)).collect();
+            let cw_a = encode(&info_a);
+            let cw_b = encode(&info_b);
+            for v in 0..N {
+                flat_a[b * N + v] = if cw_a[v] == 0 { 10 } else { -10 };
+                flat_b[b * N + v] = if cw_b[v] == 0 { 10 } else { -10 };
+            }
+        }
+        // SAFETY: 长度按契约给足；句柄由 wave_batch_new 创建并复用。
+        unsafe {
+            let handle = wave_batch_new(batch as u32);
+            assert!(!handle.is_null());
+            let mut out_a = vec![0u8; batch * N];
+            let mut out_b = vec![0u8; batch * N];
+            let mut conv_a = vec![0u8; batch];
+            let mut conv_b = vec![0u8; batch];
+            assert_eq!(
+                wave_batch_decode_i8(
+                    handle,
+                    flat_a.as_ptr(),
+                    out_a.as_mut_ptr(),
+                    20,
+                    conv_a.as_mut_ptr()
+                ),
+                0
+            );
+            assert_eq!(
+                wave_batch_decode_i8(
+                    handle,
+                    flat_b.as_ptr(),
+                    out_b.as_mut_ptr(),
+                    20,
+                    conv_b.as_mut_ptr()
+                ),
+                0
+            );
+            for b in 0..batch {
+                assert_eq!(conv_a[b], 1);
+                assert_eq!(conv_b[b], 1);
+            }
+            wave_batch_free(handle);
+        }
+    }
 }

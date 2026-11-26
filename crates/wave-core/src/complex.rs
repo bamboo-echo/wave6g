@@ -77,3 +77,37 @@ impl core::ops::AddAssign for Complex32 {
         self.im += rhs.im;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn algebra_identities() {
+        let a = Complex32::new(1.5, -2.0);
+        let b = Complex32::new(-0.5, 0.25);
+        let c = Complex32::new(3.0, 4.0);
+        assert_eq!(c.norm2(), 25.0);
+        assert_eq!(c.conj(), Complex32::new(3.0, -4.0));
+        assert_eq!(c.conj().conj(), c);
+        assert_eq!(a + b, Complex32::new(1.0, -1.75));
+        assert_eq!(a - b, Complex32::new(2.0, -2.25));
+        assert_eq!(a.scale(2.0), Complex32::new(3.0, -4.0));
+        let product = a * b;
+        let expected = Complex32::new(
+            a.re * b.re - a.im * b.im,
+            a.re * b.im + a.im * b.re,
+        );
+        assert_eq!(product, expected);
+        assert_eq!((a * b).conj(), a.conj() * b.conj());
+    }
+
+    #[test]
+    fn add_assign_matches_add() {
+        let mut a = Complex32::new(1.0, 2.0);
+        let b = Complex32::new(-3.0, 4.0);
+        let expected = a + b;
+        a += b;
+        assert_eq!(a, expected);
+    }
+}
