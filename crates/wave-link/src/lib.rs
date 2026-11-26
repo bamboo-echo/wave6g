@@ -85,6 +85,33 @@ pub struct TxFrame {
     pub samples: Vec<Vec<Complex32>>,
 }
 
+/// 单个码块在接收端的状态。
+#[derive(Clone, Debug)]
+pub struct BlockRxStatus {
+    /// 码块下标 `r`。
+    pub r: usize,
+    /// 该块速率匹配长度 `E_r`。
+    pub e_bits: usize,
+    /// 该块实际承载的净荷位数。
+    pub payload_bits: usize,
+    /// LDPC 是否收敛且输出长度完整。
+    pub converged: bool,
+    /// CRC24B 是否通过；`C=1` 时没有块 CRC，为 `None`。
+    pub crc24b_ok: Option<bool>,
+    /// 该块净荷相对发送侧的错误数；无法比较时为 `None`。
+    pub payload_errors: Option<usize>,
+    /// 该块净荷 BER；无法比较时为 `None`。
+    pub payload_ber: Option<f64>,
+}
+
+impl BlockRxStatus {
+    /// 该块是否成功：LDPC 收敛，且（如果有 CRC24B）CRC 通过。
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.converged && self.crc24b_ok.unwrap_or(true)
+    }
+}
+
 /// 接收端结果。
 #[derive(Clone, Debug)]
 pub struct RxResult {
@@ -99,6 +126,8 @@ pub struct RxResult {
     pub payload_errors: Option<usize>,
     /// 已解出码块的净荷 BER；没有码块通过 CRC24B 时为 `None`。
     pub payload_ber: Option<f64>,
+    /// 逐码块状态，顺序与 `C` 段一致；即使整帧失败也保留。
+    pub blocks: Vec<BlockRxStatus>,
     /// TB CRC24A 失败即 BLER。
     pub bler: bool,
     /// 导频估计的复噪声总方差（genie 时用调用方给的 `sigma2`）。
@@ -314,14 +343,62 @@ impl Link {
             llrs.push(llr[cursor..cursor + e].to_vec());
             cursor += e;
         }
-        let decoded = self.seg.decode_rate_matched(
-            &llrs,
-            &self.e_per_block,
-            self.cfg.rv,
-            self.cfg.modulation.bits_per_symbol(),
-            self.ncb,
-            self.cfg.iters,
-        );
+
+        let qm = self.cfg.modulation.bits_per_symbol();
+        let mut blocks = Vec::with_capacity(self.seg.c());
+        let mut block_payloads = Vec::with_capacity(self.seg.c());
+        let mut all_blocks_ok = true;
+        for (r, &e) in self.e_per_block.iter().enumerate() {
+            let actual = self.seg.payload_len(r);
+            let block = self.seg.decode_rate_matched_block(
+                r,
+                &llrs[r],
+                e,
+                self.cfg.rv,
+                qm,
+                self.ncb,
+                self.cfg.iters,
+            );
+            let (converged, crc24b_ok, payload) = match block {
+                Some(block) => (block.converged, block.crc24b_ok, block.payload),
+                None => (false, None, Vec::new()),
+            };
+            let payload_errors = if payload.len() >= actual {
+                Some(
+                    payload[..actual]
+                        .iter()
+                        .zip(&tx.infos[r][..actual])
+                        .filter(|(a, b)| a != b)
+                        .count(),
+                )
+            } else {
+                None
+            };
+            let payload_ber =
+                payload_errors.map(|errors| errors as f64 / actual as f64);
+            if !(converged && crc24b_ok.unwrap_or(true)) {
+                all_blocks_ok = false;
+            }
+            block_payloads.push(payload);
+            blocks.push(BlockRxStatus {
+                r,
+                e_bits: e,
+                payload_bits: actual,
+                converged,
+                crc24b_ok,
+                payload_errors,
+                payload_ber,
+            });
+        }
+        let decoded = if all_blocks_ok {
+            let mut frame = Vec::with_capacity(self.cfg.tb_bits + 24);
+            for payload in &block_payloads {
+                frame.extend_from_slice(payload);
+            }
+            Some(frame)
+        } else {
+            None
+        };
         let (tb, tb_crc_ok, payload_errors, payload_ber) = match decoded {
             Some(frame) if frame.len() == self.cfg.tb_bits + 24 => {
                 let crc_ok = check_crc24a(&frame);
@@ -351,6 +428,7 @@ impl Link {
             raw_ber,
             payload_errors,
             payload_ber,
+            blocks,
             bler: !tb_crc_ok,
             noise_var: estimate.noise_var,
         }
@@ -422,6 +500,9 @@ mod tests {
         assert_eq!(out.tb.as_deref(), Some(tb.as_slice()));
         assert!(!out.bler);
         assert!(out.payload_ber.unwrap_or(1.0) < 1.0e-6);
+        assert_eq!(out.blocks.len(), 1);
+        assert!(out.blocks[0].ok());
+        assert!(out.blocks[0].crc24b_ok.is_none(), "C=1 没有块 CRC");
     }
 
     #[test]
@@ -509,6 +590,60 @@ mod tests {
         assert!(out.tb_crc_ok, "两段 AWGN 应通过 TB CRC: {out:?}");
         assert_eq!(out.tb.as_deref(), Some(tb.as_slice()));
         assert!(!out.bler);
+        assert_eq!(out.blocks.len(), 2);
+        for (r, block) in out.blocks.iter().enumerate() {
+            assert_eq!(block.r, r);
+            assert_eq!(block.e_bits, link.e_per_block()[r]);
+            assert_eq!(block.payload_bits, link.segmenter().payload_len(r));
+            assert_eq!(block.crc24b_ok, Some(true), "r={r}");
+            assert_eq!(block.payload_errors, Some(0), "r={r}");
+            assert!(block.ok(), "r={r}");
+        }
+    }
+
+    #[test]
+    fn multi_frame_two_block_status_is_consistent_with_bler() {
+        let cfg = LinkConfig {
+            bg: BaseGraph::Bg1,
+            tb_bits: 9000,
+            modulation: Modulation::Qpsk,
+            fft: 64,
+            cp: 16,
+            pilot_spacing: 4,
+            ofdm_symbols: 160,
+            ncb: 0,
+            rv: 0,
+            iters: 24,
+        };
+        let link = Link::new(cfg);
+        assert_eq!(link.segmenter().c(), 2);
+        let mut rng = Rng::new(0x9006);
+        let mut failed_frames = 0usize;
+        let mut block_fail = [0usize; 2];
+        let frames = 12usize;
+        for frame in 0..frames {
+            let tb = payload(9000, 0x9007 + frame as u64);
+            let tx = link.transmit(&tb);
+            let rx = link.propagate(&tx, &[], 0.05, &mut rng);
+            let out = link.receive(&tx, &rx, Estimator::Pilot, 0.05);
+            assert_eq!(out.blocks.len(), 2, "frame={frame}");
+            let any_bad = out.blocks.iter().any(|block| !block.ok());
+            assert_eq!(
+                out.bler, any_bad,
+                "整体 BLER 必须等于任一块失败: frame={frame} {out:?}"
+            );
+            if out.bler {
+                failed_frames += 1;
+            }
+            for (r, block) in out.blocks.iter().enumerate() {
+                if !block.ok() {
+                    block_fail[r] += 1;
+                }
+                assert!(block.crc24b_ok.is_some(), "C=2 必须有块 CRC");
+            }
+        }
+        assert_eq!(failed_frames, 0, "高 SNR 下不应有帧失败");
+        assert_eq!(block_fail, [0usize; 2], "高 SNR 下不应有块失败");
     }
 
     #[test]

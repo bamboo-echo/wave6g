@@ -38,14 +38,16 @@ fn main() {
         "ofdm" => ofdm(),
         "ofdm_pilot" => ofdm_pilot(),
         "nr_e2e" => nr_e2e(),
+        "nr_e2e_blocks" => nr_e2e_blocks(),
         "ftn" => ftn(),
         "all" => {
             ldpc();
             ftn();
         }
         other => {
-            eprintln!("未知模式 {other}，可选 ldpc / ftn / all");
-            std::process::exit(2);
+            eprintln!(
+                "未知模式 {other}，可选 ldpc / nr / nr_segment / nr_e2e / nr_e2e_blocks / ftn / all"
+            );            std::process::exit(2);
         }
     }
 }
@@ -1243,6 +1245,129 @@ fn run_nr_e2e_case(
             bler as f64 / frames as f64,
             noise_sum / frames as f64
         );
+    }
+}
+
+fn nr_e2e_blocks() {
+    let cfg = LinkConfig {
+        bg: BaseGraph::Bg1,
+        tb_bits: 9000,
+        modulation: Modulation::Qpsk,
+        fft: 64,
+        cp: 16,
+        pilot_spacing: 4,
+        ofdm_symbols: 160,
+        ncb: 0,
+        rv: 0,
+        iters: 24,
+    };
+    run_nr_e2e_blocks_case(
+        "awgn_bg1_a9000_c2",
+        cfg,
+        &[],
+        &[0.0, 1.0, 2.0, 2.25, 2.5, 2.75, 3.0, 4.0, 5.0, 6.0],
+        200,
+        0x4444,
+    );
+}
+
+fn run_nr_e2e_blocks_case(
+    name: &str,
+    cfg: LinkConfig,
+    taps: &[Tap],
+    esn0_db: &[f32],
+    frames: usize,
+    seed: u64,
+) {
+    let link = Link::new(cfg);
+    let c = link.segmenter().c();
+    assert!(c > 1, "逐块模式要求多码块");
+    let probe = link.transmit(&vec![0u8; cfg.tb_bits]);
+    let audit = link.audit(&probe);
+    println!(
+        "nr_e2e_blocks_audit,{name},tb_crc={},seg_count={},seg_crc={},filler={},syndrome={},rate_len={},symbol_bits={},clean_llr={},all={},c={},kb={},z={},k_full={},n={},filler0={}",
+        audit.tb_crc_ok,
+        audit.segment_count_ok,
+        audit.segment_crc_ok,
+        audit.filler_ok,
+        audit.syndrome_ok,
+        audit.rate_lengths_ok,
+        audit.symbol_bits_ok,
+        audit.clean_llr_ok,
+        audit.all(),
+        link.segmenter().c(),
+        link.segmenter().kb(),
+        link.segmenter().z(),
+        link.segmenter().k_full(),
+        link.segmenter().n(),
+        link.segmenter().filler(0)
+    );
+    let coded_len: usize = link.e_per_block().iter().sum();
+    let rate = cfg.tb_bits as f64 / coded_len as f64;
+    let ebn0_offset_db = 10.0 * (rate * cfg.modulation.bits_per_symbol() as f64).log10();
+    let mut rng = Rng::new(seed);
+    let mut header = String::from(
+        "nr_e2e_blocks,name,esn0_db,ebn0_db,sigma2,raw_ber,frame_bler,decoded_frames,frames,noise_var",
+    );
+    for r in 0..c {
+        header.push_str(&format!(
+            ",b{r}_ok,b{r}_conv,b{r}_crc_fail,b{r}_payload_ber"
+        ));
+    }
+    println!("{header}");
+    for &db in esn0_db {
+        let sigma2 = 10f32.powf(-db / 10.0);
+        let ebn0_db = f64::from(db) - ebn0_offset_db;
+        let mut raw_errors = 0usize;
+        let mut decoded_frames = 0usize;
+        let mut noise_sum = 0.0f64;
+        let mut block_ok = vec![0usize; c];
+        let mut block_conv = vec![0usize; c];
+        let mut block_crc_fail = vec![0usize; c];
+        let mut block_payload_errors = vec![0usize; c];
+        let mut block_payload_bits = vec![0usize; c];
+        for _ in 0..frames {
+            let tb: Vec<u8> = (0..cfg.tb_bits)
+                .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                .collect();
+            let tx = link.transmit(&tb);
+            let rx = link.propagate(&tx, taps, sigma2, &mut rng);
+            let out = link.receive(&tx, &rx, Estimator::Pilot, sigma2);
+            raw_errors += out.raw_errors;
+            decoded_frames += usize::from(out.tb_crc_ok);
+            noise_sum += f64::from(out.noise_var);
+            assert_eq!(out.blocks.len(), c);
+            for (r, block) in out.blocks.iter().enumerate() {
+                block_ok[r] += usize::from(block.ok());
+                block_conv[r] += usize::from(block.converged);
+                block_crc_fail[r] += usize::from(block.crc24b_ok == Some(false));
+                if let Some(errors) = block.payload_errors {
+                    block_payload_errors[r] += errors;
+                    block_payload_bits[r] += block.payload_bits;
+                }
+            }
+        }
+        let raw_ber = raw_errors as f64 / (frames * coded_len) as f64;
+        let bler = 1.0 - decoded_frames as f64 / frames as f64;
+        let mut line = format!(
+            "nr_e2e_blocks,{name},{db:.2},{ebn0_db:.2},{sigma2:.6},{raw_ber:.5},{bler:.4},{decoded_frames},{frames},{:.5}",
+            noise_sum / frames as f64
+        );
+        for r in 0..c {
+            let payload_ber = if block_payload_bits[r] == 0 {
+                f64::NAN
+            } else {
+                block_payload_errors[r] as f64 / block_payload_bits[r] as f64
+            };
+            line.push_str(&format!(
+                ",{:.4},{:.4},{},{:.6}",
+                block_ok[r] as f64 / frames as f64,
+                block_conv[r] as f64 / frames as f64,
+                block_crc_fail[r],
+                payload_ber
+            ));
+        }
+        println!("{line}");
     }
 }
 

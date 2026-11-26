@@ -11,6 +11,25 @@
 use crate::crc::{append_crc24b, check_crc24b};
 use crate::nr::{BaseGraph, NrCode, select_lifting_kb};
 
+/// 单个码块的软解速率匹配 + LDPC + CRC24B 结果。
+#[derive(Clone, Debug)]
+pub struct BlockDecode {
+    /// LDPC 是否收敛且输出长度完整。
+    pub converged: bool,
+    /// CRC24B 是否通过；`C=1` 时没有块 CRC，为 `None`。
+    pub crc24b_ok: Option<bool>,
+    /// 该块实际承载的传输块净荷（长度等于 `payload_len(r)`）。
+    pub payload: Vec<u8>,
+}
+
+impl BlockDecode {
+    /// 该块是否成功：收敛，且（如果有 CRC24B）CRC 通过。
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.converged && self.crc24b_ok.unwrap_or(true)
+    }
+}
+
 /// 分段后的传输块。
 pub struct TbSegmenter {
     bg: BaseGraph,
@@ -217,6 +236,45 @@ impl TbSegmenter {
             .collect()
     }
 
+    /// 单块软解速率匹配、LDPC 解码、CRC24B。输入长度不合法或 `r` 越界返回 `None`。
+    ///
+    /// 不要求 CRC 通过；即使解码失败也返回状态，调用方可以逐块审计。
+    #[must_use]
+    pub fn decode_rate_matched_block(
+        &self,
+        r: usize,
+        llr: &[f32],
+        e_len: usize,
+        rv: usize,
+        qm: usize,
+        ncb: usize,
+        iters: usize,
+    ) -> Option<BlockDecode> {
+        if r >= self.c || llr.len() != e_len {
+            return None;
+        }
+        let full = self.code.rate_dematch_limited(llr, e_len, rv, qm, ncb, self.filler);
+        let result = self.code.decode_f32(&full, iters);
+        let len = self.payload_len(r);
+        let converged = result.converged && result.bits.len() >= len;
+        let payload = if result.bits.len() >= len {
+            result.bits[..len].to_vec()
+        } else {
+            Vec::new()
+        };
+        let crc24b_ok = if self.has_block_crc() {
+            let end = self.cbz + 24;
+            Some(end <= result.bits.len() && check_crc24b(&result.bits[..end]))
+        } else {
+            None
+        };
+        Some(BlockDecode {
+            converged,
+            crc24b_ok,
+            payload,
+        })
+    }
+
     /// 软解速率匹配、LDPC 解码、CRC24B 校验后重组传输块。
     ///
     /// `llrs[r]` 是第 `r` 段长度 `E_r` 的 LLR；`ncb` 与编码端一致。
@@ -235,29 +293,19 @@ impl TbSegmenter {
         }
         let mut tb = Vec::new();
         for (r, llr) in llrs.iter().enumerate() {
-            if llr.len() != e_per_block[r] {
-                return None;
-            }
-            let full = self.code.rate_dematch_limited(
+            let block = self.decode_rate_matched_block(
+                r,
                 llr,
                 e_per_block[r],
                 rv,
                 qm,
                 ncb,
-                self.filler,
-            );
-            let result = self.code.decode_f32(&full, iters);
-            if !result.converged {
+                iters,
+            )?;
+            if !block.ok() {
                 return None;
             }
-            let len = self.payload_len(r);
-            if self.has_block_crc() {
-                let end = self.cbz + 24;
-                if end > result.bits.len() || !check_crc24b(&result.bits[..end]) {
-                    return None;
-                }
-            }
-            tb.extend_from_slice(&result.bits[..len]);
+            tb.extend_from_slice(&block.payload);
         }
         Some(tb)
     }
@@ -820,5 +868,81 @@ mod tests {
             let out = seg.decode(&llrs, 20).unwrap_or_else(|| panic!("b={b}"));
             assert_eq!(out, tb, "b={b} C={}", seg.c());
         }
+    }
+
+    #[test]
+    fn block_decode_status_matrix() {
+        let single = TbSegmenter::new(BaseGraph::Bg2, 300);
+        let tb_single = payload(300);
+        let ncb = single.n() - 2 * single.z();
+        let e_single = [2 * single.n()];
+        let matched = single.encode_rate_matched(&tb_single, &e_single, 0, 2, ncb);
+        let block = single
+            .decode_rate_matched_block(0, &clean_llr(&matched[0]), e_single[0], 0, 2, ncb, 20)
+            .expect("单块状态");
+        assert!(block.ok());
+        assert!(block.crc24b_ok.is_none());
+        assert_eq!(block.payload, tb_single);
+
+        let seg = TbSegmenter::new(BaseGraph::Bg1, 9000);
+        let tb = payload(9000);
+        let e = [8000usize, 8000];
+        let ncb = 8000usize;
+        let cws = seg.encode_rate_matched(&tb, &e, 0, 2, ncb);
+        let llrs: Vec<Vec<f32>> = cws
+            .iter()
+            .map(|cw| {
+                cw.iter()
+                    .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+                    .collect()
+            })
+            .collect();
+        for r in 0..2 {
+            let block = seg
+                .decode_rate_matched_block(r, &llrs[r], e[r], 0, 2, ncb, 20)
+                .expect("逐块状态");
+            assert!(block.ok(), "r={r}");
+            assert_eq!(block.crc24b_ok, Some(true), "r={r}");
+            let start = r * seg.cbz();
+            let actual = seg.payload_len(r);
+            assert_eq!(block.payload, tb[start..start + actual], "r={r}");
+        }
+
+        // 构造一个 LDPC 收敛但 CRC24B 被破坏的块：块 0 仍应报 ok=false，
+        // 块 1 不受影响。
+        let mut infos = seg.segment(&tb);
+        infos[0][seg.cbz() + 1] ^= 1;
+        let bad_cw = seg.code.encode(&infos[0]);
+        let bad_matched = seg.code.rate_match_limited(
+            &bad_cw,
+            seg.filler(0),
+            e[0],
+            0,
+            2,
+            ncb,
+        );
+        let bad_llr: Vec<f32> = bad_matched
+            .iter()
+            .map(|&b| if b == 0 { 8.0 } else { -8.0 })
+            .collect();
+        let bad = seg
+            .decode_rate_matched_block(0, &bad_llr, e[0], 0, 2, ncb, 20)
+            .expect("坏块状态");
+        assert!(bad.converged, "破坏 CRC 的码字仍应是合法 LDPC 码字");
+        assert_eq!(bad.crc24b_ok, Some(false));
+        assert!(!bad.ok());
+        let good = seg
+            .decode_rate_matched_block(1, &llrs[1], e[1], 0, 2, ncb, 20)
+            .expect("好块状态");
+        assert!(good.ok(), "块 1 不应被块 0 的 CRC 失败拖累");
+        assert_eq!(good.payload, tb[seg.cbz()..]);
+
+        let mut mixed = llrs;
+        mixed[0] = bad_llr;
+        assert!(
+            seg.decode_rate_matched(&mixed, &e, 0, 2, ncb, 20)
+                .is_none(),
+            "任一块失败时整体重组必须返回 None"
+        );
     }
 }

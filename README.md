@@ -8,10 +8,10 @@
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT | 18 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 65 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 66 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、BER/SE | 9 测试 + 实测曲线 |
 | `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡 | 31 测试 + 实测曲线 |
-| `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、QAM、OFDM/导频、软解、逐级审计、BLER | 9 测试 + 实测曲线 |
+| `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、QAM、OFDM/导频、软解、逐级审计、逐块状态、BLER | 10 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 9 测试 |
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 11 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数 | — |
@@ -80,6 +80,16 @@ QPSK → CP-OFDM → 软解 → LDPC → CRC24B → CRC24A。发送端每一级�
 导频在 1.37 dB 是 BLER 0.71，明显差于 AWGN；这是导频噪声的真实代价，不写成
 “接近理想”。原始 CSV 和边界见 `docs/M1-nr-e2e.md` 与
 `docs/results-m1-nr-e2e.txt`。
+
+### 逐块状态与多块 BLER（P2）
+
+`RxResult.blocks` 现在给出每个码块的 LDPC 收敛、CRC24B、净荷错误数；整帧
+CRC24A 失败时也保留。A=9000、C=2、`E_total=15040` 的 QPSK AWGN，200 帧：
+Es/N0 2.0 dB 帧 BLER 1.00，2.25 dB 0.95，2.5 dB 0.20，2.75 dB 起 0/200。
+2.75 dB 的 0/200 只有 95% 上界约 1.5%，仍是“本轮未观测到”。逐块读数里
+2.25 dB 的块 0/1 成功率为 0.28/0.25，2.5 dB 为 0.86/0.91；帧成功要求两块
+同时通过，所以帧 BLER 比单块失败率更陡。原始 CSV 见
+`docs/results-m1-nr-e2e-blocks.txt`，复算命令 `wave-bench nr_e2e_blocks`。
 
 ### 38.212 Polar
 
