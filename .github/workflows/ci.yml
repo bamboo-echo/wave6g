@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        run: cargo test --workspace
+      - name: 复算读数并过基线门
+        run: |
+          cargo build --release -p wave-bench
+          ./target/release/wave-bench gate > /tmp/wave-bench-candidate.csv
+          ./target/release/wave-gate baselines/wave-bench-gate.csv /tmp/wave-bench-candidate.csv

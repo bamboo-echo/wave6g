@@ -8,7 +8,9 @@
 pub mod ofdm;
 pub mod pilot;
 pub mod qam;
+pub mod tdl;
 
 pub use ofdm::{Ofdm, Tap};
 pub use pilot::{ChannelEstimate, CombPilots};
 pub use qam::{Modulation, demap_llr, map_bits};
+pub use tdl::{TDL_A, TDL_C, TdlProfile, TdlTap};

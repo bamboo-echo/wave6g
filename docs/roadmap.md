@@ -1,6 +1,6 @@
 # wave6g 路线图
 
-> 快照：2026-12-01，`master`，HEAD `31cdac3`。全仓 160 个测试通过。
+> 快照：2026-12-01，`master`，基线 `35c1c0d`（本轮改动在其后）。全仓 187 个测试通过。
 > 这份路线图只把**仓库里已有代码、测试和可复算读数**算作完成；待办项是判据，
 > 不是结果。零外部依赖、CPU 侧可复算仍是硬约束。
 
@@ -27,10 +27,12 @@
 | P2 HARQ/LBRM | 完成 | `LbrmNcb`、`HarqBuffer`、IR/Chase 读数、`Link::new_lbrm` | `docs/M1-nr.md`、`docs/results-m1-nr-harq.txt` |
 | P3 Polar 规范 | 完成 | CRC6/16、PC 位、iil、上行三角交织、rate-0 fast-SCL | `docs/M1-polar.md`、`docs/results-m1-polar-list-fast.txt` |
 | P3 测试矩阵 | 完成 | 93→152 的边界/组合/属性加固，再加 #11/#12 到 160 | `docs/testing-matrix.md` |
-| P3 FTN 软检测 | **待办** | 打破 `τ=0.7` 的 2–5% 错误平台 | 当前只有负结果，见 `README.md`/`docs/M0.md` |
+| P1 FTN 容量/IB-DFE | **部分完成** | 容量上下界、IB-DFE、编码 FTN 净荷 SE；`τ=0.7` 平台压低但未破 | `docs/M1-ftn-capacity.md`、`docs/M1-ftn-ibdfe.md`、`docs/M1-ftn-coded.md` |
+| P2a 跨帧 HARQ | 完成 | `HarqSession`、TB/CBG 重传、i8 软缓冲、TB CRC24A 判成功 | `docs/M1-harq-cbg.md`、`docs/results-m1-harq-*.txt` |
+| P2c 统计/TDL/门禁 | 完成 | Clopper-Pearson 上界、自适应停止、TDL-A/C、`wave-gate` + CI | `docs/M1-stats.md`、`docs/M1-tdl.md`、`baselines/`、`.github/workflows/ci.yml` |
 
-当前测试分布：`wave-core` 18、`wave-fec` 71、`wave-ftn` 9、`wave-ofdm` 31、
-`wave-link` 11、`wave-hw` 9、`wave-simd` 11，合计 **160**。
+当前测试分布：`wave-core` 23、`wave-fec` 71、`wave-ftn` 20、`wave-ofdm` 35、
+`wave-link` 18、`wave-hw` 9、`wave-simd` 11，合计 **187**。
 
 ## 已完成能力的关键读数
 
@@ -45,32 +47,36 @@
 | Polar | (100,512) 编码 77.8 Mbps，SC 16.9 µs/码字 | `docs/M1-polar.md` |
 | FTN τ=0.8 | 2.5 bit/T，10 dB BER 1.0e-4 | `docs/M0.md` |
 | FTN τ=0.7 | 2.857 bit/T，10 dB BER 2.3e-2，错误平台 | `docs/M0.md` |
+| FTN 容量 | τ=0.7 匹配上界 10/20 dB 7.67/14.64 bit/s/Hz；ISI 当噪声 5.00/6.10 | `docs/M1-ftn-capacity.md` |
+| FTN IB-DFE | τ=0.7 10 dB 4.59e-3（原 5.36e-2），4/6/8/10 dB 单调降；未破平台 | `docs/M1-ftn-ibdfe.md` |
+| 编码 FTN | τ=1/0.8/0.7 净荷 SE 0.4977/0.6222/0.7111；τ=0.7 3 dB FER 0/30 | `docs/M1-ftn-coded.md` |
+| HARQ CBG | 1.0 dB 36000→30000 bit（−16.7%）；i8 与 f32 同成功率 | `docs/M1-harq-cbg.md` |
+| TDL-A/C | 300 ns RMS、AWGN 对齐理论；TDL-A 20 dB 3.51e-3（未编码 QPSK+MMSE） | `docs/M1-tdl.md` |
 
 这些读数是同机 release 的历史快照，不是跨机器承诺；复算命令见各文档。
 
 ## 待办优先级
 
-### 优先级 1：FTN 软检测打破 `τ=0.7` 平台（#13）
+### 优先级 1：FTN 软检测（#13）——IB-DFE 已做，平台未破
 
-**现状**：三级判决消除在 `τ=0.7`、10 dB 仍为 `2.30e-2`；线性 MMSE FIR 也失败，
-残留 0.3 量级，已删除。`τ=0.7` 不是“再调一个参数”能解决的。
+**现状**：容量侧已确认 `τ=0.7` 的匹配上界在 10/20 dB 是 7.67/14.64 bit/s/Hz，
+高于 Nyquist；但 ISI 当噪声只有 5.00/6.10，20 dB 饱和——瓶颈是检测，不是容量。
+IB-DFE（4 轮、块 256、成形噪声模型）把 `τ=0.7`、10 dB 的 BER 从 5.361e-2
+压到 **4.59e-3**，4/6/8/10 dB 四点单调下降，roadmap 的“低于平台且随 SNR 降”
+判据满足；但仍是 `τ=0.8` 同时域 DFE 1.0e-4 的 46 倍，**不算打破平台**。
 
-**判据**：
-- 在 512 符号 ×10 次、rRC β=0.3 的同一配置上比较原始判决、判决消除、BCJR/MLSE；
-- 新检测器在 6/8/10 dB 的 BER 必须低于当前平台且随 SNR 下降，不能只报单点；
-- 若只在无噪声或高 SNR 有效，记录为局部结果，不写成“打破平台”；
-- 至少给出复杂度/状态数，说明它是否可落地。
+**仍待办**：
+- BCJR/MLSE 或软 turbo 反馈，目标是在 10 dB 把 `τ=0.7` 压到 1e-4 量级；
+- 与 IB-DFE 同配置比较复杂度/状态数，给出可落地判断；
+- 若只在无噪声/高 SNR 有效，记录为局部结果，不改写“打破平台”。
 
-### 优先级 2a：跨帧链路层 HARQ
+### 优先级 2a：跨帧链路层 HARQ —— 已完成
 
-**现状**：`HarqBuffer` 只在 FEC 层，`wave-link` 仍是单帧 `receive`；没有 ACK/NACK、
-进程号、RV 序列或跨帧软缓冲。
-
-**判据**：
-- 新增 `HarqSession`/`Link::receive_harq`，按 TB 维护软缓冲，ACK 后清空；
-- C=2、A=9000 链路级 200 帧，IR 与 Chase 在 0–4 dB 有独立 CSV；
-- 帧成功要求 TB CRC24A 通过，不能只报码块 CRC24B；
-- 保留逐块状态和软合并轮次，失败可审计。
+`HarqSession` 按 TB 维护软缓冲，`decode_tb` 要求 TB CRC24A 通过；ACK 后
+`reset`。CBG 场景（块 1 比块 0 低 1.5 dB）1.0 dB 重传量 36000→30000 bit
+（−16.7%），1.5 dB −16.1%；2 dB 起两块同成功，CBG 无额外收益。
+i8 软缓冲与 f32 在 0.5–2 dB 逐轮成功率一致，内存 1/4。
+仍未做：ACK/NACK 时序、进程号、`N_soft` 分区（并入 2b）。
 
 ### 优先级 2b：38.214 `TBS_LBRM` 与 `N_soft`
 

@@ -24,7 +24,7 @@ pub use crc::{
     append_crc6, append_crc11, append_crc16, append_crc24a, append_crc24b, check_crc6,
     check_crc11, check_crc16, check_crc24a, check_crc24b, crc6, crc11, crc16, crc24a, crc24b,
 };
-pub use nr_segment::{BlockDecode, HarqBuffer, TbSegmenter};
+pub use nr_segment::{BlockDecode, CbHarqBuffer, HarqBuffer, HarqBufferI8, TbSegmenter};
 
 pub use qc::{
     BatchOutcome, BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8,

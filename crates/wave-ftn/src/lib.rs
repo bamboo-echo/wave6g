@@ -13,6 +13,9 @@
 
 use wave_core::Complex32;
 
+pub mod capacity;
+pub mod ibdfe;
+
 /// 默认每符号采样数（Nyquist 采样率）。
 pub const SPS: usize = 16;
 /// 脉冲截断窗（单位：符号周期）。
@@ -129,11 +132,30 @@ pub fn correlate(waveform: &[Complex32], cfg: &FtnConfig, max_lag: usize) -> Cor
     }
 }
 
-fn slice_qpsk(value: Complex32) -> Complex32 {
+pub(crate) fn slice_qpsk(value: Complex32) -> Complex32 {
     Complex32::new(
         if value.re >= 0.0 { AMP } else { -AMP },
         if value.im >= 0.0 { AMP } else { -AMP },
     )
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use wave_core::{Complex32, Rng};
+
+    use crate::AMP;
+
+    /// 固定种子的 QPSK 符号序列，供各模块测试共用。
+    pub(crate) fn symbols(count: usize, rng: &mut Rng) -> Vec<Complex32> {
+        (0..count)
+            .map(|_| {
+                Complex32::new(
+                    if rng.next_u64() & 1 == 0 { AMP } else { -AMP },
+                    if rng.next_u64() & 1 == 0 { AMP } else { -AMP },
+                )
+            })
+            .collect()
+    }
 }
 
 /// 多级 ISI 消除：用上一轮判决重建干扰，再减掉重判，迭代 `rounds` 次。
