@@ -28,7 +28,7 @@ pub use crc::{
     check_crc11, check_crc16, check_crc24a, check_crc24b, crc6, crc11, crc16, crc24a, crc24b,
 };
 pub use nr_segment::{BlockDecode, CbHarqBuffer, HarqBuffer, HarqBufferI8, TbSegmenter};
-pub use tbs::{n_cb, n_re_per_prb, n_re_total, n_ref, tbs, tbs_lbrm};
+pub use tbs::{lbrm_max_prb, n_cb, n_re_per_prb, n_re_total, n_ref, tbs, tbs_lbrm};
 
 pub use qc::{
     BatchOutcome, BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8,

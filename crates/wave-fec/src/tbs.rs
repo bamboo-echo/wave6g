@@ -2,17 +2,23 @@
 //!
 //! 这里只做“给定 RE 数 / 目标码率 / 调制阶数 / 层数 → TBS”的纯算术，
 //! 不涉及 MCS 表选择，也不模拟 UE 的软缓存能力。`N_ref` 按 38.212
-//! 5.4.2.1 的意图用 `TBS_LBRM/(C·Qm·v)` 估算，真实的 UE 分区还需要
-//! `N_soft` 能力参数，本仓库不建模。
+//! 5.4.2.1 实现为 `floor(TBS_LBRM/(C·R_LBRM))`（`R_LBRM=2/3`），
+//! 真实的 UE 软缓存分区还需要 `N_soft` 能力参数，本仓库不建模。
 
 /// 38.214 表 5.1.3.2-1：`N_info <= 3824` 时的 TBS 候选（升序）。
 const TBS_TABLE: [u32; 93] = [
-    24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176,
-    184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 336, 352, 368, 384,
-    408, 432, 456, 480, 504, 528, 552, 576, 608, 640, 672, 704, 736, 768, 808, 848, 888, 928,
-    984, 1032, 1064, 1128, 1160, 1192, 1224, 1256, 1288, 1320, 1352, 1416, 1480, 1544, 1608,
-    1672, 1736, 1800, 1864, 1928, 2024, 2088, 2152, 2216, 2280, 2408, 2472, 2536, 2600, 2664,
-    2728, 2792, 2856, 2976, 3104, 3240, 3368, 3496, 3624, 3752, 3824,
+    24, 32, 40, 48, 56, 64, 72, 80,
+    88, 96, 104, 112, 120, 128, 136, 144,
+    152, 160, 168, 176, 184, 192, 208, 224,
+    240, 256, 272, 288, 304, 320, 336, 352,
+    368, 384, 408, 432, 456, 480, 504, 528,
+    552, 576, 608, 640, 672, 704, 736, 768,
+    808, 848, 888, 928, 984, 1032, 1064, 1128,
+    1160, 1192, 1224, 1256, 1288, 1320, 1352, 1416,
+    1480, 1544, 1608, 1672, 1736, 1800, 1864, 1928,
+    2024, 2088, 2152, 2216, 2280, 2408, 2472, 2536,
+    2600, 2664, 2728, 2792, 2856, 2976, 3104, 3240,
+    3368, 3496, 3624, 3752, 3824,
 ];
 
 /// 每个 PRB 的可用 RE 数，`symbols` 为调度符号数，`dmrs`/`overhead` 为每 PRB 扣除。
@@ -67,18 +73,42 @@ pub fn tbs(n_re: u32, r_x1024: u32, qm: u32, layers: u32) -> u32 {
     }
 }
 
-/// LBRM 的 TBS：把 PRB 数截到 `max_prb`，其余同 [`tbs`]，码率固定 948/1024。
+/// 38.212 表 5.4.2.1-1：按配置带宽的最大 PRB 数取 LBRM 的 `n_PRB,LBRM`。
 #[must_use]
-pub fn tbs_lbrm(n_re_prime: u32, max_prb: u32, n_prb: u32, layers: u32) -> u32 {
-    let prb = n_prb.min(max_prb);
-    tbs(n_re_total(n_re_prime, prb), 948, 8, layers.max(1))
+pub const fn lbrm_max_prb(bw_prb: u32) -> u32 {
+    if bw_prb < 33 {
+        32
+    } else if bw_prb <= 66 {
+        66
+    } else if bw_prb <= 107 {
+        107
+    } else if bw_prb <= 135 {
+        135
+    } else if bw_prb <= 162 {
+        162
+    } else if bw_prb <= 217 {
+        217
+    } else {
+        273
+    }
 }
 
-/// LBRM 每码块的循环缓冲上限：`N_ref = floor(TBS_LBRM / (C·Qm·v))`。
+/// LBRM 的 TBS：`N_RE=156·min(n_prb,max_prb)`，码率固定 948/1024。
+///
+/// `qm` 为小区配置的最大调制阶数（未配置时按 64QAM 即 6）；`layers` 为
+/// UE 支持的最大层数。38.214 的 LBRM 不按实际 DMRS/开销扣 RE。
 #[must_use]
-pub fn n_ref(tbs_lbrm: u32, c: u32, qm: u32, layers: u32) -> u32 {
-    assert!(c > 0 && qm > 0 && layers > 0);
-    tbs_lbrm / (c * qm * layers)
+pub fn tbs_lbrm(max_prb: u32, n_prb: u32, qm: u32, layers: u32) -> u32 {
+    let prb = n_prb.min(max_prb);
+    tbs(156 * prb, 948, qm, layers.max(1))
+}
+
+/// LBRM 每码块的循环缓冲上限：`N_ref = floor(TBS_LBRM/(C·R_LBRM))`，
+/// `R_LBRM=2/3`（38.212 5.4.2.1）。
+#[must_use]
+pub fn n_ref(tbs_lbrm: u32, c: u32) -> u32 {
+    assert!(c > 0);
+    tbs_lbrm.saturating_mul(3) / (2 * c)
 }
 
 /// 环形缓冲长度：`N_cb = min(N, N_ref)`。
@@ -119,11 +149,22 @@ mod tests {
     }
 
     #[test]
+    fn lbrm_max_prb_table() {
+        assert_eq!(lbrm_max_prb(32), 32);
+        assert_eq!(lbrm_max_prb(33), 66);
+        assert_eq!(lbrm_max_prb(107), 107);
+        assert_eq!(lbrm_max_prb(135), 135);
+        assert_eq!(lbrm_max_prb(162), 162);
+        assert_eq!(lbrm_max_prb(217), 217);
+        assert_eq!(lbrm_max_prb(273), 273);
+    }
+
+    #[test]
     fn lbrm_caps_prb_and_nref() {
-        let full = tbs_lbrm(150, 273, 273, 4);
-        let capped = tbs_lbrm(150, 100, 273, 4);
+        let full = tbs_lbrm(273, 273, 8, 4);
+        let capped = tbs_lbrm(100, 273, 8, 4);
         assert!(capped < full, "LBRM 截 PRB 后 TBS 应变小");
-        let nr = n_ref(capped, 4, 8, 4);
+        let nr = n_ref(capped, 4);
         assert!(nr > 0);
         assert_eq!(n_cb(5000, nr), nr.min(5000));
     }

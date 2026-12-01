@@ -2005,8 +2005,8 @@ fn nr_tbs() {
     for &(r, qm) in &table {
         for &layers in &[1u32, 2, 4] {
             let t = tbs(n_re, r, qm, layers);
-            let lbrm = tbs_lbrm(n_re_prime, 100, n_prb, layers);
-            let nr = n_ref(lbrm, 4, qm, layers);
+            let lbrm = tbs_lbrm(100, n_prb, qm, layers);
+            let nr = n_ref(lbrm, 4);
             println!("nr_tbs,{r},{qm},{layers},{t},{lbrm},{nr}");
         }
     }
