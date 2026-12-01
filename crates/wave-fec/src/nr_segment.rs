@@ -524,7 +524,7 @@ impl CbHarqBuffer {
         if r >= seg.c()
             || llr.len() != e
             || e == 0
-            || e % qm != 0
+            || !e.is_multiple_of(qm)
             || rv > 3
             || ncb == 0
             || ncb > seg.n() - 2 * seg.z()

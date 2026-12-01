@@ -12,7 +12,7 @@
 
 use wave_core::Complex32;
 use wave_fec::{BaseGraph, NrCode};
-use wave_ftn::ibdfe::ibdfe_shaped;
+use wave_ftn::ibdfe::{ibdfe_shaped, ibdfe_shaped_prior};
 use wave_ftn::{FtnConfig, autocorrelation, correlate, modulate};
 
 /// 链路配置。
@@ -32,6 +32,8 @@ pub struct FtnLinkConfig {
     pub edge: usize,
     /// LDPC 解码迭代上限。
     pub decode_iters: usize,
+    /// 外迭代次数：解码后重编码符号回灌 IB-DFE。
+    pub outer_iterations: usize,
 }
 
 impl Default for FtnLinkConfig {
@@ -44,6 +46,7 @@ impl Default for FtnLinkConfig {
             block: 512,
             edge: 32,
             decode_iters: 25,
+            outer_iterations: 2,
         }
     }
 }
@@ -66,6 +69,8 @@ pub struct FtnRx {
     pub iterations: usize,
     /// 输入 LLR 与硬判符号方向一致的比例（0..=1）。
     pub llr_sign_agreement: f64,
+    /// 实际用掉的外迭代次数。
+    pub outer_iterations: usize,
 }
 
 impl FtnLink {
@@ -120,7 +125,7 @@ impl FtnLink {
         let cw = self.code.encode(payload);
         assert_eq!(cw.len(), self.code.n());
         let symbols: Vec<Complex32> = cw
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|bits| {
                 let amp = wave_ftn::AMP;
                 Complex32::new(
@@ -141,35 +146,72 @@ impl FtnLink {
         let symbols = self.code.n() / 2;
         let y = &correlated.symbols[..correlated.symbols.len().min(symbols)];
         let noise_var = 2.0 * sigma * sigma / self.cfg.ftn.sps as f32;
-        let out = ibdfe_shaped(
-            y,
-            &self.taps,
-            noise_var,
-            self.cfg.iterations,
-            self.cfg.block,
-            self.cfg.edge,
-        );
-        let mut llr = Vec::with_capacity(symbols * 2);
-        let mut agree = 0usize;
-        let mut total = 0usize;
-        for i in 0..symbols {
-            let (symbol, pair) = if i < out.symbols.len() {
-                (out.symbols[i], out.llr[i])
+        let mut prior: Option<Vec<Complex32>> = None;
+        let mut decoded = self.code.decode_f32(&vec![0.0; self.code.n()], 0);
+        let mut agree = 0.0;
+        let mut outer_used = 0;
+        for outer in 0..self.cfg.outer_iterations.max(1) {
+            outer_used = outer + 1;
+            let out = if let Some(ref p) = prior {
+                ibdfe_shaped_prior(
+                    y,
+                    &self.taps,
+                    noise_var,
+                    self.cfg.iterations,
+                    self.cfg.block,
+                    self.cfg.edge,
+                    p,
+                )
             } else {
-                (Complex32::ZERO, [0.0, 0.0])
+                ibdfe_shaped(
+                    y,
+                    &self.taps,
+                    noise_var,
+                    self.cfg.iterations,
+                    self.cfg.block,
+                    self.cfg.edge,
+                )
             };
-            agree += usize::from((symbol.re >= 0.0) == (pair[0] >= 0.0));
-            agree += usize::from((symbol.im >= 0.0) == (pair[1] >= 0.0));
-            total += 2;
-            llr.push(pair[0]);
-            llr.push(pair[1]);
+            let mut llr = Vec::with_capacity(symbols * 2);
+            let mut agree_n = 0usize;
+            let mut total = 0usize;
+            for i in 0..symbols {
+                let (symbol, pair) = if i < out.symbols.len() {
+                    (out.symbols[i], out.llr[i])
+                } else {
+                    (Complex32::ZERO, [0.0, 0.0])
+                };
+                agree_n += usize::from((symbol.re >= 0.0) == (pair[0] >= 0.0));
+                agree_n += usize::from((symbol.im >= 0.0) == (pair[1] >= 0.0));
+                total += 2;
+                llr.push(pair[0]);
+                llr.push(pair[1]);
+            }
+            agree = agree_n as f64 / total as f64;
+            decoded = self.code.decode_f32(&llr, self.cfg.decode_iters);
+            if decoded.converged {
+                break;
+            }
+            let payload = self.code.encode(&decoded.bits[..self.code.k()]);
+            prior = Some(
+                payload
+                    .as_chunks::<2>().0.iter()
+                    .map(|bits| {
+                        let amp = wave_ftn::AMP;
+                        Complex32::new(
+                            if bits[0] == 0 { amp } else { -amp },
+                            if bits[1] == 0 { amp } else { -amp },
+                        )
+                    })
+                    .collect(),
+            );
         }
-        let decoded = self.code.decode_f32(&llr, self.cfg.decode_iters);
         FtnRx {
             payload: decoded.bits[..self.code.k()].to_vec(),
             converged: decoded.converged,
             iterations: decoded.iterations,
-            llr_sign_agreement: agree as f64 / total as f64,
+            llr_sign_agreement: agree,
+            outer_iterations: outer_used,
         }
     }
 }

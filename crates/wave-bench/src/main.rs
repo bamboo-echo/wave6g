@@ -8,6 +8,7 @@
 //! wave-bench all
 //! ```
 
+#![allow(clippy::needless_range_loop)]
 use std::time::Instant;
 
 use wave_core::{Complex32, Rng, add_awgn};
@@ -16,9 +17,25 @@ use wave_fec::{
     rate, syndrome_ok,
 };
 use wave_ftn::{AMP, FtnConfig, bit_errors, cancel_isi, correlate, modulate};
+use wave_core::AdaptiveRun;
 use wave_link::{Estimator, Link, LinkConfig};
-use wave_ofdm::{Modulation, Ofdm, TDL_A, TDL_C, Tap, TdlProfile};
+use wave_ofdm::{Modulation, Ofdm, TDL_A, TDL_C, Tap};
 use wave_simd::{Avx2Scratch, decode_batch_i8_fast};
+
+
+/// 自适应帧数：低 SNR 攒够 `target_errors` 就停，高 SNR 跑满 `max_frames`
+/// 并报 Clopper-Pearson 上界。所有 BLER 读数共用这一个口径。
+fn adaptive(target_errors: u64, max_frames: usize) -> AdaptiveRun {
+    AdaptiveRun::new(target_errors, max_frames as u64)
+}
+
+fn upper95(errors: usize, trials: usize) -> f64 {
+    if trials == 0 {
+        f64::NAN
+    } else {
+        wave_core::upper_bound(errors, trials, 0.95)
+    }
+}
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "all".to_string());
@@ -47,6 +64,8 @@ fn main() {
         "harq_cbg" => harq_cbg(),
         "harq_i8" => harq_i8(),
         "tdl" => tdl(),
+        "ofdm_sync" => ofdm_sync(),
+        "nr_tbs" => nr_tbs(),
         "gate" => gate(),
         "all" => {
             ldpc();
@@ -721,7 +740,7 @@ fn ofdm_pilot() {
                 .collect();
             let symbols = {
                 let mut s = Vec::with_capacity(bins);
-                for b in bits.chunks_exact(2) {
+                for b in bits.as_chunks::<2>().0 {
                     let re = if b[0] == 0 { 1.0 } else { -1.0 };
                     let im = if b[1] == 0 { 1.0 } else { -1.0 };
                     s.push(Complex32::new(re, im).scale(std::f32::consts::FRAC_1_SQRT_2));
@@ -1219,16 +1238,16 @@ fn run_nr_e2e_case(
     let rate = cfg.tb_bits as f64 / coded_len as f64;
     let ebn0_offset_db = 10.0 * (rate * cfg.modulation.bits_per_symbol() as f64).log10();
     let mut rng = Rng::new(seed);
-    println!("nr_e2e,{name},esn0_db,ebn0_db,sigma2,raw_ber,payload_ber,bler,noise_var,frames,decoded_frames");
+    println!("nr_e2e,{name},esn0_db,ebn0_db,sigma2,raw_ber,payload_ber,bler,noise_var,frames,decoded_frames,target_errors,hit_target,bler_upper95");
     for &db in esn0_db {
         let sigma2 = 10f32.powf(-db / 10.0);
         let ebn0_db = f64::from(db) - ebn0_offset_db;
         let mut raw_errors = 0usize;
         let mut payload_errors = 0usize;
         let mut decoded_frames = 0usize;
-        let mut bler = 0usize;
         let mut noise_sum = 0.0f64;
-        for _ in 0..frames {
+        let run = adaptive(10, frames * 2);
+        let outcome = run.run(|_| {
             let tb: Vec<u8> = (0..cfg.tb_bits)
                 .map(|_| u8::from(rng.next_u64() & 1 == 1))
                 .collect();
@@ -1240,9 +1259,10 @@ fn run_nr_e2e_case(
                 payload_errors += errors;
                 decoded_frames += 1;
             }
-            bler += usize::from(out.bler);
             noise_sum += f64::from(out.noise_var);
-        }
+            u64::from(out.bler)
+        });
+        let frames = outcome.frames as usize;
         let raw_ber = raw_errors as f64 / (frames * coded_len) as f64;
         let payload_ber = if decoded_frames == 0 {
             f64::NAN
@@ -1250,9 +1270,11 @@ fn run_nr_e2e_case(
             payload_errors as f64 / (decoded_frames * cfg.tb_bits) as f64
         };
         println!(
-            "nr_e2e,{name},{db:.1},{ebn0_db:.2},{sigma2:.6},{raw_ber:.5},{payload_ber:.5},{:.4},{:.5},{frames},{decoded_frames}",
-            bler as f64 / frames as f64,
-            noise_sum / frames as f64
+            "nr_e2e,{name},{db:.1},{ebn0_db:.2},{sigma2:.6},{raw_ber:.5},{payload_ber:.5},{:.4},{:.5},{frames},{decoded_frames},10,{},{:.4}",
+            outcome.errors as f64 / frames as f64,
+            noise_sum / frames as f64,
+            outcome.hit_target,
+            upper95(outcome.errors as usize, frames)
         );
     }
 }
@@ -1316,7 +1338,7 @@ fn run_nr_e2e_blocks_case(
     let ebn0_offset_db = 10.0 * (rate * cfg.modulation.bits_per_symbol() as f64).log10();
     let mut rng = Rng::new(seed);
     let mut header = String::from(
-        "nr_e2e_blocks,name,esn0_db,ebn0_db,sigma2,raw_ber,frame_bler,decoded_frames,frames,noise_var",
+        "nr_e2e_blocks,name,esn0_db,ebn0_db,sigma2,raw_ber,frame_bler,decoded_frames,frames,noise_var,target_errors,hit_target,bler_upper95",
     );
     for r in 0..c {
         header.push_str(&format!(
@@ -1335,7 +1357,8 @@ fn run_nr_e2e_blocks_case(
         let mut block_crc_fail = vec![0usize; c];
         let mut block_payload_errors = vec![0usize; c];
         let mut block_payload_bits = vec![0usize; c];
-        for _ in 0..frames {
+        let run = adaptive(10, frames * 2);
+        let outcome = run.run(|_| {
             let tb: Vec<u8> = (0..cfg.tb_bits)
                 .map(|_| u8::from(rng.next_u64() & 1 == 1))
                 .collect();
@@ -1355,12 +1378,16 @@ fn run_nr_e2e_blocks_case(
                     block_payload_bits[r] += block.payload_bits;
                 }
             }
-        }
+            u64::from(!out.tb_crc_ok)
+        });
+        let frames = outcome.frames as usize;
         let raw_ber = raw_errors as f64 / (frames * coded_len) as f64;
-        let bler = 1.0 - decoded_frames as f64 / frames as f64;
+        let bler = outcome.errors as f64 / frames as f64;
         let mut line = format!(
-            "nr_e2e_blocks,{name},{db:.2},{ebn0_db:.2},{sigma2:.6},{raw_ber:.5},{bler:.4},{decoded_frames},{frames},{:.5}",
-            noise_sum / frames as f64
+            "nr_e2e_blocks,{name},{db:.2},{ebn0_db:.2},{sigma2:.6},{raw_ber:.5},{bler:.4},{decoded_frames},{frames},{:.5},10,{},{:.4}",
+            noise_sum / frames as f64,
+            outcome.hit_target,
+            upper95(outcome.errors as usize, frames)
         );
         for r in 0..c {
             let payload_ber = if block_payload_bits[r] == 0 {
@@ -1632,9 +1659,14 @@ fn ftn_coded() {
     use wave_fec::BaseGraph;
     use wave_link::{FtnLink, FtnLinkConfig};
 
-    println!("ftn_coded,tau,se_bps_hz,ebn0_db,bler,avg_iters,llr_agree,frames,payload");
+    println!("ftn_coded,tau,se_bps_hz,ebn0_db,fer,avg_iters,llr_agree,frames,target_errors,hit_target,fer_upper95,payload");
     for tau in [1.0f32, 0.8, 0.7] {
+        let outer_iterations = std::env::var("WAVE6G_FTN_OUTER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2);
         let link = FtnLink::new(FtnLinkConfig {
+            outer_iterations,
             bg: BaseGraph::Bg1,
             z: 64,
             ftn: FtnConfig {
@@ -1652,25 +1684,29 @@ fn ftn_coded() {
             let ebno = 10f32.powf(db / 10.0);
             // 速率 R 的 QPSK：σ² = 4/(R·Eb/N0)，与未编码表的 4/Eb/N0 同源。
             let sigma = (4.0 / (rate as f32 * ebno)).sqrt();
-            let mut failures = 0usize;
             let mut iterations = 0usize;
             let mut agree = 0.0f64;
-            for _ in 0..frames {
-                let payload: Vec<u8> = (0..k).map(|_| u8::from(rng.next_u64() & 1 == 1)).collect();
+            let run = adaptive(10, frames * 2);
+            let outcome = run.run(|_| {
+                let payload: Vec<u8> = (0..k)
+                    .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                    .collect();
                 let mut waveform = link.transmit(&payload);
                 add_awgn(&mut waveform, sigma, &mut rng);
                 let rx = link.receive(&waveform, sigma);
-                if rx.payload != payload {
-                    failures += 1;
-                }
                 iterations += rx.iterations;
                 agree += rx.llr_sign_agreement;
-            }
+                u64::from(rx.payload != payload)
+            });
+            let failures = outcome.errors as usize;
+            let frames = outcome.frames as usize;
             println!(
-                "ftn_coded,{tau:.1},{se:.4},{db:.1},{:.4},{:.1},{:.4},{frames},{k}",
+                "ftn_coded,{tau:.1},{se:.4},{db:.1},{:.4},{:.1},{:.4},{frames},10,{},{:.4},{k}",
                 failures as f64 / frames as f64,
                 iterations as f64 / frames as f64,
-                agree / frames as f64
+                agree / frames as f64,
+                outcome.hit_target,
+                upper95(outcome.errors as usize, outcome.frames as usize)
             );
         }
     }
@@ -1707,10 +1743,8 @@ fn harq_cbg() {
     let iters = 20usize;
     // 块 1 比块 0 低 1.5 dB，模拟频选信道下某码块单独变差：这才是 CBG 该赢的场景。
     for &db in &[1.0f32, 1.5, 2.0, 2.5] {
-        let sigma2 = vec![
-            10f32.powf(-db / 10.0),
-            10f32.powf(-(db - 1.5) / 10.0),
-        ];
+        let sigma2 = [10f32.powf(-db / 10.0),
+            10f32.powf(-(db - 1.5) / 10.0)];
         for mode in ["tb", "cbg"] {
             let mut rng = Rng::new(0x4843_4247);
             let mut bits_sum = 0usize;
@@ -1944,4 +1978,143 @@ fn gate() {
     harq_cbg();
     harq_i8();
     tdl();
+    ofdm_sync();
+    nr_tbs();
+}
+
+/// OFDM 粗定时 + CP-CFO：同一个两径信道下，校正前后的 BER 对照。
+fn nr_tbs() {
+    use wave_fec::{n_re_total, n_ref, tbs, tbs_lbrm};
+    let n_re_prime = wave_fec::n_re_per_prb(13, 12, 0);
+    let n_prb = 273u32;
+    let n_re = n_re_total(n_re_prime, n_prb);
+    println!("nr_tbs,n_prb={n_prb},n_re={n_re},n_re_prime={n_re_prime}");
+    println!("nr_tbs,mcs_r,qm,layers,tbs,tbs_lbrm100,n_ref_c4");
+    let table: [(u32, u32); 10] = [
+        (120, 2),
+        (193, 2),
+        (308, 2),
+        (449, 2),
+        (602, 2),
+        (378, 4),
+        (553, 4),
+        (658, 4),
+        (772, 6),
+        (948, 8),
+    ];
+    for &(r, qm) in &table {
+        for &layers in &[1u32, 2, 4] {
+            let t = tbs(n_re, r, qm, layers);
+            let lbrm = tbs_lbrm(n_re_prime, 100, n_prb, layers);
+            let nr = n_ref(lbrm, 4, qm, layers);
+            println!("nr_tbs,{r},{qm},{layers},{t},{lbrm},{nr}");
+        }
+    }
+}
+
+fn ofdm_sync() {
+    use wave_ofdm::sync::{apply_cfo, cp_metric_frame, estimate_cfo_frame};
+
+    let n = 64usize;
+    let cp = 16usize;
+    let fs = 0.96e6f32;
+    let scs = fs / n as f32;
+    let bins: Vec<usize> = (1..=48).collect();
+    let ofdm = Ofdm::with_bins(n, cp, bins.clone());
+    let prefix = 5usize;
+    // 64 点 FFT 下 delay=3 已经是深零陷，这里用 delay=1、−6 dB 的温和两径，
+    // 让读数落在“同步/CFO”本身，而不是单抽头均衡的极限。
+    let gain = 1.0 / (1.0f32 + 0.25).sqrt();
+    let taps = [
+        Tap {
+            delay: 0,
+            gain: Complex32::new(gain, 0.0),
+        },
+        Tap {
+            delay: 1,
+            gain: Complex32::new(0.5 * gain, 0.0),
+        },
+    ];
+    let h = ofdm.cfr(&taps);
+    println!("ofdm_sync_audit,n={n},cp={cp},fs_hz={fs:.0},scs_hz={scs:.0},prefix={prefix},data_bins={}", bins.len());
+    println!("ofdm_sync,cfo_scs,mode,esn0_db,frames,symbols,bit_errors,bits,timing_ok,est_cfo_scs,ber");
+    let frames = 200usize;
+    let symbols = 8usize;
+    for &cfo_scs in &[0.0f32, 0.1, 0.5] {
+        for mode in ["none", "oracle", "cp"] {
+            for &db in &[4.0f32, 6.0, 8.0, 10.0, 15.0] {
+                let sigma = (1.0 / (2.0 * 10f32.powf(db / 10.0))).sqrt();
+                let mut rng = Rng::new(0x0fd3_0000 + (cfo_scs * 100.0) as u64);
+                let mut errors = 0usize;
+                let mut bits_total = 0usize;
+                let mut timing_ok = 0usize;
+                let mut est_sum = 0.0f64;
+                for _ in 0..frames {
+                    let mut frame: Vec<Complex32> = (0..prefix)
+                        .map(|_| Complex32::new(rng.gaussian_f32() * 0.3, rng.gaussian_f32() * 0.3))
+                        .collect();
+                    let mut frame_bits: Vec<u8> = Vec::new();
+                    for _ in 0..symbols {
+                        let bits: Vec<u8> = (0..2 * bins.len())
+                            .map(|_| u8::from(rng.next_u64() & 1 == 1))
+                            .collect();
+                        let tx = ofdm.modulate(&wave_ofdm::map_bits(&bits, Modulation::Qpsk));
+                        let mut rx = ofdm.pass_channel(&tx, &taps);
+                        add_awgn(&mut rx, sigma, &mut rng);
+                        frame.extend(rx);
+                        frame_bits.extend(bits);
+                    }
+                    // 给最晚的候选定时留出窗口余量，避免越界。
+                    frame.extend(vec![Complex32::ZERO; 16]);
+                    if cfo_scs != 0.0 {
+                        apply_cfo(&mut frame, cfo_scs * scs, fs);
+                    }
+                    let mut offset = 0usize;
+                    let mut best = -1.0f32;
+                    for candidate in 0..=prefix + 4 {
+                        let metric = cp_metric_frame(&ofdm, &frame, candidate, symbols);
+                        if metric > best {
+                            best = metric;
+                            offset = candidate;
+                        }
+                    }
+                    timing_ok += usize::from(offset == prefix);
+                    // `oracle` 用真值校正，只看残余 ICI；`cp` 用 CP 估计，
+                    // 低 SNR 的估计方差会变成整帧相位误差——两种读数分开列。
+                    let est = if mode == "oracle" && cfo_scs != 0.0 {
+                        apply_cfo(&mut frame, -cfo_scs * scs, fs);
+                        cfo_scs * scs
+                    } else if mode == "cp" && cfo_scs != 0.0 && best > 0.2 {
+                        let est = estimate_cfo_frame(&ofdm, &frame[offset..], 0, symbols, fs);
+                        apply_cfo(&mut frame, -est, fs);
+                        est
+                    } else {
+                        0.0
+                    };
+                    est_sum += f64::from(est / scs);
+                    let len = ofdm.symbol_len();
+                    for s in 0..symbols {
+                        let start = offset + s * len;
+                        let window = &frame[start..start + len];
+                        let y = ofdm.demodulate(window);
+                        for (k, &sym) in y.iter().enumerate() {
+                            let bits_here = &frame_bits[s * 2 * bins.len() + 2 * k
+                                ..s * 2 * bins.len() + 2 * k + 2];
+                            let denom = h[k].norm2() + 2.0 * sigma * sigma;
+                            let eq = (sym * h[k].conj()).scale(1.0 / denom);
+                            errors += usize::from((eq.re < 0.0) != (bits_here[0] == 0));
+                            errors += usize::from((eq.im < 0.0) != (bits_here[1] == 0));
+                        }
+                    }
+                    bits_total += frame_bits.len();
+                }
+                println!(
+                    "ofdm_sync,{cfo_scs:.1},{mode},{db:.1},{frames},{},{errors},{bits_total},{timing_ok},{:.3},{:.4}",
+                    frames * symbols,
+                    est_sum / frames as f64,
+                    errors as f32 / bits_total as f32
+                );
+            }
+        }
+    }
 }

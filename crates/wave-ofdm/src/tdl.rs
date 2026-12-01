@@ -48,6 +48,7 @@ pub const TDL_A: TdlProfile = TdlProfile {
 };
 
 /// TDL-C（NLOS，24 抽头）。
+#[allow(clippy::approx_constant)] // 0.6366 是 38.901 原表的抽头幅度，不是 2/π
 pub const TDL_C: TdlProfile = TdlProfile {
     name: "TDLC",
     taps: &[
@@ -120,7 +121,7 @@ impl TdlProfile {
             let (mut re, mut im) = (0.0f32, 0.0f32);
             for (&delay, t) in delays.iter().zip(self.taps) {
                 let p = 10f32.powf(t.power_db / 10.0);
-                let phase = -2.0 * core::f32::consts::PI * df * delay;
+                let phase = -core::f32::consts::TAU * df * delay;
                 re += p * phase.cos();
                 im += p * phase.sin();
             }

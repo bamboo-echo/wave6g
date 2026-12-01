@@ -52,11 +52,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let mut tol = 0.05f64;
-    if let Some(pos) = args.iter().position(|a| a == "--tol") {
-        if let Some(v) = args.get(pos + 1).and_then(|v| v.parse().ok()) {
+    if let Some(pos) = args.iter().position(|a| a == "--tol")
+        && let Some(v) = args.get(pos + 1).and_then(|v| v.parse().ok()) {
             tol = v;
         }
-    }
     let baseline = match parse(&args[0]) {
         Ok(rows) => rows,
         Err(e) => {

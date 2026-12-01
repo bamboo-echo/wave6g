@@ -21,6 +21,8 @@
 | M1 标准 LDPC | 完成 | 38.212 BG1/BG2、8 个 lifting 集、BG2 Kb=6/8/9/10、分层 min-sum、速率匹配/软解、分段/CRC24B/filler | `docs/M1-nr.md`、`docs/results-m1-nr*.txt` |
 | M1 Polar | 完成 | 38.212 Polar、SC/SCL/CA-SCL、CRC6/11/16/24A、PC、iil、BIL、rate-0 fast-SCL | `docs/M1-polar.md`、`docs/results-m1-polar*.txt` |
 | M1 OFDM | 完成 | CP-OFDM、QPSK/16QAM/64QAM、max-log、comb 导频、DFT 插值、MMSE | `docs/M1-ofdm.md`、`docs/results-m1-ofdm*.txt` |
+| M1 OFDM 同步 | **部分完成** | CP 粗定时、CFO 估计/校正、none/oracle/cp 三模式；无导频跟踪 | `docs/M1-ofdm-sync.md` |
+| M1 TBS/LBRM | **部分完成** | 38.214 TBS 量化、TBS_LBRM、`N_ref/N_cb`；无 UE `N_soft` 分区 | `docs/M1-tbs-nsoft.md` |
 | P0 端到端 | 完成 | TB CRC24A → 分段/CRC24B → LDPC → RM → QAM → OFDM → 软解 → CRC 回读 | `docs/M1-nr-e2e.md`、`docs/results-m1-nr-e2e.txt` |
 | P1 规范补全 | 完成 | 第三方向量、filler 位置、显式 `Ncb`、`k0` 缩放 | `docs/M1-nr.md` |
 | P2 逐块审计 | 完成 | `RxResult.blocks`、逐块 LDPC/CRC24B/净荷 BER、多块 BLER | `docs/M1-nr-e2e.md`、`docs/results-m1-nr-e2e-blocks.txt` |
@@ -28,6 +30,7 @@
 | P3 Polar 规范 | 完成 | CRC6/16、PC 位、iil、上行三角交织、rate-0 fast-SCL | `docs/M1-polar.md`、`docs/results-m1-polar-list-fast.txt` |
 | P3 测试矩阵 | 完成 | 93→152 的边界/组合/属性加固，再加 #11/#12 到 160 | `docs/testing-matrix.md` |
 | P1 FTN 容量/IB-DFE | **部分完成** | 容量上下界、IB-DFE、编码 FTN 净荷 SE；`τ=0.7` 平台压低但未破 | `docs/M1-ftn-capacity.md`、`docs/M1-ftn-ibdfe.md`、`docs/M1-ftn-coded.md` |
+| P1 FTN 外迭代 | **部分完成** | 硬判重编码反馈降低迭代数，无 FER 增益 | `docs/M1-ftn-turbo.md` |
 | P2a 跨帧 HARQ | 完成 | `HarqSession`、TB/CBG 重传、i8 软缓冲、TB CRC24A 判成功 | `docs/M1-harq-cbg.md`、`docs/results-m1-harq-*.txt` |
 | P2c 统计/TDL/门禁 | 完成 | Clopper-Pearson 上界、自适应停止、TDL-A/C、`wave-gate` + CI | `docs/M1-stats.md`、`docs/M1-tdl.md`、`baselines/`、`.github/workflows/ci.yml` |
 
@@ -78,15 +81,17 @@ IB-DFE（4 轮、块 256、成形噪声模型）把 `τ=0.7`、10 dB 的 BER 从
 i8 软缓冲与 f32 在 0.5–2 dB 逐轮成功率一致，内存 1/4。
 仍未做：ACK/NACK 时序、进程号、`N_soft` 分区（并入 2b）。
 
-### 优先级 2b：38.214 `TBS_LBRM` 与 `N_soft`
+### 优先级 2b：38.214 `TBS_LBRM` 与 `N_soft` —— TBS 完成，`N_soft` 未做
 
-**现状**：`TBS_LBRM` 是调用方显式输入；没有 PRB/MCS/层数/948/1024 量化，
-也没有 UE 类别和 `N_soft` 分区。
+**现状**：`wave-fec/src/tbs.rs` 已实现 TBS 量化、`TBS_LBRM` 和
+`N_ref/N_cb`，`wave-bench nr_tbs` 有可复算读数；但 **UE 的 `N_soft`
+能力参数没有建模**，只按 `TBS_LBRM/(C·Qm·v)` 估 `N_ref`。没有 MCS 表选择，
+也没有 UE 类别分区。
 
-**判据**：
-- 实现 38.214 的 TBS 量化路径，并用已知向量对拍；
-- `N_soft`/软缓冲分区有明确边界测试；
-- 不把“显式 TBS_LBRM”继续伪装成完整高层 HARQ。
+**仍待办**：
+- 接入 `N_soft`、`K_MIMO`、`M_DL_HARQ`、`M_limit` 的 UE 能力参数；
+- 38.212 表 5.4.2.1-1 的带宽→最大 PRB 映射；
+- 用 3GPP 已知 TBS 向量逐项对拍。
 
 ### 优先级 3a：Polar fast 节点与通用早停
 
@@ -97,14 +102,16 @@ i8 软缓冲与 f32 在 0.5–2 dB 逐轮成功率一致，内存 1/4。
 - 给出相对普通 SCL 的墙钟与复杂度读数；
 - 补 UCI 全链路 BLER，而不是只报单码字 BER。
 
-### 优先级 3b：OFDM 同步、CFO 与时变信道
+### 优先级 3b：OFDM 同步、CFO 与时变信道 —— CP 粗同步已做
 
-**现状**：时不变两径 + comb 导频；没有同步、CFO、相位噪声、时变跟踪。
+**现状**：`wave-ofdm/src/sync.rs` 有 CP 粗定时、CFO 估计/校正，
+`wave-bench ofdm_sync` 有 none/oracle/cp 三模式读数（`docs/M1-ofdm-sync.md`）。
+仍没有导频级跟踪、PSS/SSS、相位噪声和时变信道。
 
-**判据**：
-- 先做可复现的 CFO/定时偏差模型，再报 BER/FER；
-- 与 genie 已知信道对比，差距写数值；
-- 没有这些模型前不把“导频链路”写成完整接收机。
+**仍待办**：
+- 跨帧/导频辅助的残余 CFO 跟踪；
+- 时变信道与相位噪声模型；
+- 与 genie 已知信道对比，差距写数值。
 
 ### 后置 / 暂不做
 

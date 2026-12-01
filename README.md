@@ -3,24 +3,26 @@
 面向 6G 候选技术的最小切片仓：**信道编码**（QC-LDPC）与**超奈奎斯特波形**（FTN）。
 目标不是先铺一堆空 crate，而是让每个模块都有能判红的判据和可复算读数。
 进度快照、已完成判据、待办优先级和负结果见 [`docs/roadmap.md`](docs/roadmap.md)。
-当前全仓 **187 个测试**（`cargo test --workspace` 全绿）。
+当前全仓 **197 个测试**（`cargo test --workspace` 全绿）。
 
 ## 现在有什么
 
 | crate | 内容 | 状态 |
 |---|---|---|
 | `wave-core` | 复数、rRC 脉冲、AWGN（splitmix64 可复现）、基 2 FFT、Clopper-Pearson 上界与自适应停止 | 23 测试 |
-| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler、5.4.2.1 LBRM 的 `N_ref/Ncb` 换算、多块 HARQ-IR 软合并）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 71 测试 + 实测曲线 |
+| `wave-fec` | QC-LDPC 两套：M0 自造 4×8 码，以及 38.212 BG1/BG2（8 个 lifting 集、BG2 Kb=6/8/9/10 截断、通用分层 min-sum 解码、5.4.2 速率匹配/软解逆操作与 filler/Ncb、5.2.2 码块分段与 CRC24B/filler、5.4.2.1 LBRM 的 `N_ref/Ncb` 换算、多块 HARQ-IR 软合并）；另含 38.212 Polar（可靠性选位、编码、SC、SCL、CRC6/11/16/24A 的 CA-SCL、PC 位、K<=164 输入交织 iil、5.4.1 速率匹配与上行三角交织、rate-0 fast-SCL）；自造码另含 f32/i8 与 8/16/32 路批解码 | 75 测试 + 实测曲线 |
 | `wave-ftn` | FTN rRC 成型、ISI 自相关、匹配相关、三级判决消除、容量/可解性下界、IB-DFE 软检测、BER/SE | 20 测试 + 实测曲线 |
-| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡；38.901 TDL-A/C 抽头表 | 35 测试 + 实测曲线 |
+| `wave-ofdm` | CP-OFDM 调制/解调；QPSK/16QAM/64QAM Gray 映射、max-log 软解映射、已知信道多径与迫零；comb 导频、跨符号 LS + DFT 插值、MMSE 均衡；38.901 TDL-A/C 抽头表；CP 粗定时/CFO 估计 | 41 测试 + 实测曲线 |
 | `wave-link` | 38.212 端到端：TB CRC24A、分段/CRC24B、LDPC、filler/Ncb RM、LBRM 构造、QAM、OFDM/导频、软解、逐级审计、逐块状态、BLER；编码 FTN 链路；跨帧 `HarqSession`（TB/CBG 重传、i8 软缓冲） | 18 测试 + 实测曲线 |
 | `wave-hw` | C ABI（单路 + 自造码批句柄 + 38.212 NR 8 路 f32 / 16 路 i8 句柄；批 16 自动选 AVX2） | 9 测试 |
 | `wave-simd` | AVX2 内核：自造码 16 路 i8；38.212 NR 8 路 f32、16 路 i8 批解码 | 11 测试 |
 | `wave-bench` | 吞吐与 BER/SE 的 CSV 读数；`wave-gate` 基线门 | — |
 
-**没有做**：38.214 的 `TBS_LBRM` 完整量化与 `N_soft`/UE 类别分区、Polar 的
-rate-1/REP/SPC fast 节点与通用早停、OFDM 的时变信道跟踪与同步/CFO、
-FTN 的 BCJR/MLSE（IB-DFE 已有但没打破 `τ=0.7` 平台）、TDL 的多普勒/时变、
+**没有做**：38.214 的 `N_soft`/UE 类别分区（TBS 量化已完成，见
+`docs/M1-tbs-nsoft.md`）、Polar 的 rate-1/REP/SPC fast 节点与通用早停、
+OFDM 的时变信道跟踪与导频级同步（只有 CP 粗定时/CFO，见
+`docs/M1-ofdm-sync.md`）、FTN 的 BCJR/MLSE（IB-DFE 与外迭代已有但没打破
+`τ=0.7` 平台，见 `docs/M1-ftn-turbo.md`）、TDL 的多普勒/时变、
 OTFS、GPU 内核、真实 FPGA 比特流。
 见 `docs/M0.md`、`docs/M1-nr.md`、`docs/M1-polar.md`、`docs/M1-ofdm.md` 的"未做"，
 以及 `docs/testing-matrix.md` 的测试覆盖、已抓 bug 与仍未覆盖边界。

@@ -152,7 +152,7 @@ mod tests {
     use wave_core::Rng;
     
     fn config() -> HarqSessionConfig {
-        let seg = TbSegmenter::new(BaseGraph::Bg1, 500);
+        let _seg = TbSegmenter::new(BaseGraph::Bg1, 500);
         HarqSessionConfig {
             bg: BaseGraph::Bg1,
             tb_bits: 500,

@@ -9,6 +9,8 @@
 //! 判决用 QPSK 硬判，消除用"原始判决 → 减去全部 ISI → 再判"的两级结构。
 //! 这是最小可用版本，不是最优检测器（最优是 BCJR/MLSE）。
 
+#![allow(clippy::needless_range_loop)]
+#![allow(clippy::too_many_arguments)]
 #![forbid(unsafe_code)]
 
 use wave_core::Complex32;

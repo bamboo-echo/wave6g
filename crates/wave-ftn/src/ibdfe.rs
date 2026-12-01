@@ -40,10 +40,10 @@ pub fn synth_observed(
         let mut value = symbols[k].scale(taps[0]);
         for m in 1..=lag {
             if k >= m {
-                value = value + symbols[k - m].scale(taps[m]);
+                value += symbols[k - m].scale(taps[m]);
             }
             if k + m < symbols.len() {
-                value = value + symbols[k + m].scale(taps[m]);
+                value += symbols[k + m].scale(taps[m]);
             }
         }
         value.re += sigma * rng.gaussian_f32();
@@ -78,10 +78,10 @@ pub fn synth_observed_shaped(
         let mut value = symbols[k].scale(taps[0]) + white[k].scale(taps[0]);
         for m in 1..=lag {
             if k >= m {
-                value = value + (symbols[k - m] + white[k - m]).scale(taps[m]);
+                value += (symbols[k - m] + white[k - m]).scale(taps[m]);
             }
             if k + m < symbols.len() {
-                value = value + (symbols[k + m] + white[k + m]).scale(taps[m]);
+                value += (symbols[k + m] + white[k + m]).scale(taps[m]);
             }
         }
         out.push(value);
@@ -95,10 +95,10 @@ fn channel_response(taps: &[f32], block: usize) -> Vec<Complex32> {
     let mut c = vec![Complex32::ZERO; block];
     for m in 0..=lag {
         if m < block {
-            c[m] = c[m] + Complex32::new(taps[m], 0.0);
+            c[m] += Complex32::new(taps[m], 0.0);
         }
         if m > 0 && block >= m {
-            c[block - m] = c[block - m] + Complex32::new(taps[m], 0.0);
+            c[block - m] += Complex32::new(taps[m], 0.0);
         }
     }
     fft(&mut c, false);
@@ -115,7 +115,7 @@ pub fn ibdfe(
     block: usize,
     edge: usize,
 ) -> DetectorOutput {
-    ibdfe_with(y, taps, noise_var, false, iterations, block, edge)
+    ibdfe_with(y, taps, noise_var, false, iterations, block, edge, None)
 }
 
 /// 噪声与信号同形（匹配滤波后的 FTN）时用这个：频域噪声谱 `N(f)=noise_var·H(f)`。
@@ -128,7 +128,21 @@ pub fn ibdfe_shaped(
     block: usize,
     edge: usize,
 ) -> DetectorOutput {
-    ibdfe_with(y, taps, noise_var, true, iterations, block, edge)
+    ibdfe_with(y, taps, noise_var, true, iterations, block, edge, None)
+}
+
+/// 带先验的 IB-DFE：`prior` 是上一轮外迭代重建的 QPSK 符号，用作初始反馈。
+#[must_use]
+pub fn ibdfe_shaped_prior(
+    y: &[Complex32],
+    taps: &[f32],
+    noise_var: f32,
+    iterations: usize,
+    block: usize,
+    edge: usize,
+    prior: &[Complex32],
+) -> DetectorOutput {
+    ibdfe_with(y, taps, noise_var, true, iterations, block, edge, Some(prior))
 }
 
 fn ibdfe_with(
@@ -139,6 +153,7 @@ fn ibdfe_with(
     iterations: usize,
     block: usize,
     edge: usize,
+    prior: Option<&[Complex32]>,
 ) -> DetectorOutput {
     assert!(block.is_power_of_two(), "块长必须是 2 的幂");
     assert!(block > 2 * edge + taps.len(), "块长要盖住边缘和抽头");
@@ -208,6 +223,10 @@ fn ibdfe_with(
         let residual_energy = ones_minus.iter().map(|v| v.norm2()).sum::<f32>() / block as f32;
 
         let mut xhat = vec![Complex32::ZERO; block];
+        if let Some(p) = prior {
+            xhat.copy_from_slice(&p[start..start + block]);
+            fft(&mut xhat, false);
+        }
         let mut soft_error = 1.0f32;
         let mut out_z = vec![Complex32::ZERO; block];
         for _ in 0..=iterations {
