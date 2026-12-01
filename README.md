@@ -3,6 +3,7 @@
 面向 6G 候选技术的最小切片仓：**信道编码**（QC-LDPC）与**超奈奎斯特波形**（FTN）。
 目标不是先铺一堆空 crate，而是让每个模块都有能判红的判据和可复算读数。
 进度快照、已完成判据、待办优先级和负结果见 [`docs/roadmap.md`](docs/roadmap.md)。
+分支、CI、PR 与证据规则见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ## 现在有什么
 
