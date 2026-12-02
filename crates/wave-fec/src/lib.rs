@@ -6,26 +6,43 @@
 //! 换成 38.212 的表。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "std"), no_std)]
 
+pub mod qc_enc;
+
+#[cfg(feature = "std")]
 pub mod qc;
+#[cfg(feature = "std")]
 mod crc;
+#[cfg(feature = "std")]
 mod nr;
+#[cfg(feature = "std")]
 mod nr_tables;
+#[cfg(feature = "std")]
 pub mod nr_segment;
+#[cfg(feature = "std")]
 mod polar;
+#[cfg(feature = "std")]
 mod polar_tables;
 
+pub use qc_enc::{encode_into as encode_qc_into, syndrome_ok as syndrome_ok_qc};
+
+#[cfg(feature = "std")]
 pub use nr::{
     BaseGraph, LIFTING_SETS, LbrmNcb, NrCode, find_lifting, select_lifting, select_lifting_kb,
 };
+#[cfg(feature = "std")]
 pub use polar::PolarCode;
 
+#[cfg(feature = "std")]
 pub use crc::{
     append_crc6, append_crc11, append_crc16, append_crc24a, append_crc24b, check_crc6,
     check_crc11, check_crc16, check_crc24a, check_crc24b, crc6, crc11, crc16, crc24a, crc24b,
 };
+#[cfg(feature = "std")]
 pub use nr_segment::{BlockDecode, HarqBuffer, TbSegmenter};
 
+#[cfg(feature = "std")]
 pub use qc::{
     BatchOutcome, BatchScratch, K, N, decode_batch_f32, decode_batch_i8, decode_f32, decode_i8,
     encode, parity_rows, rate, syndrome_ok,
