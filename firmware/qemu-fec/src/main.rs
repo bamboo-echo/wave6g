@@ -11,10 +11,12 @@ use cortex_m_rt::entry;
 use cortex_m_semihosting::{debug, hprintln};
 use panic_halt as _;
 use wave_fec::qc_enc::{K, N};
-use wave_fec::{encode_qc_into, syndrome_ok_qc};
+use wave_fec::{QcScratch, decode_qc_i8_into, encode_qc_into, syndrome_ok_qc};
 
 static mut INFO: [u8; K] = [0; K];
 static mut CODEWORD: [u8; N] = [0; N];
+static mut LLR: [i8; N] = [0; N];
+static mut SCRATCH: QcScratch = QcScratch::new();
 
 #[entry]
 fn main() -> ! {
@@ -36,12 +38,31 @@ fn main() -> ! {
     let detects = !syndrome_ok_qc(codeword);
     codeword[17] ^= 1;
 
+    // 用同一码字生成干净 LLR，跑静态 scratch 定点解码。
+    let llr = unsafe { &mut *(&raw mut LLR) };
+    let scratch = unsafe { &mut *(&raw mut SCRATCH) };
+    for (value, &bit) in llr.iter_mut().zip(codeword.iter()) {
+        *value = if bit == 0 { 12 } else { -12 };
+    }
+    let decoded = decode_qc_i8_into(llr, 20, scratch);
+    let bits_match = scratch
+        .bits()
+        .iter()
+        .zip(codeword.iter())
+        .all(|(a, b)| a == b);
+
     hprintln!(
-        "qemu-fec: k={} n={} syndrome={} single_bit_detected={}",
-        K, N, ok, detects
+        "qemu-fec: k={} n={} syndrome={} single_bit_detected={} decode_converged={} decode_bits_match={} iters={}",
+        K,
+        N,
+        ok,
+        detects,
+        decoded.converged,
+        bits_match,
+        decoded.iterations
     );
 
-    if ok && detects {
+    if ok && detects && decoded.converged && bits_match {
         hprintln!("qemu-fec: PASS");
         debug::exit(debug::EXIT_SUCCESS);
     } else {

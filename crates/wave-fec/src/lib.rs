@@ -8,23 +8,26 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+pub mod qc_dec;
 pub mod qc_enc;
 
-#[cfg(feature = "std")]
-pub mod qc;
-#[cfg(feature = "std")]
 mod crc;
 #[cfg(feature = "std")]
 mod nr;
 #[cfg(feature = "std")]
-mod nr_tables;
-#[cfg(feature = "std")]
 pub mod nr_segment;
+#[cfg(feature = "std")]
+mod nr_tables;
 #[cfg(feature = "std")]
 mod polar;
 #[cfg(feature = "std")]
 mod polar_tables;
+#[cfg(feature = "std")]
+pub mod qc;
 
+pub use qc_dec::{
+    Scratch as QcScratch, decode_i8_into as decode_qc_i8_into, syndrome_ok as syndrome_ok_qc_dec,
+};
 pub use qc_enc::{encode_into as encode_qc_into, syndrome_ok as syndrome_ok_qc};
 
 #[cfg(feature = "std")]
@@ -35,9 +38,11 @@ pub use nr::{
 pub use polar::PolarCode;
 
 #[cfg(feature = "std")]
+pub use crc::{append_crc6, append_crc11, append_crc16, append_crc24a, append_crc24b};
 pub use crc::{
-    append_crc6, append_crc11, append_crc16, append_crc24a, append_crc24b, check_crc6,
-    check_crc11, check_crc16, check_crc24a, check_crc24b, crc6, crc11, crc16, crc24a, crc24b,
+    append_crc6_into, append_crc11_into, append_crc16_into, append_crc24a_into, append_crc24b_into,
+    check_crc6, check_crc11, check_crc16, check_crc24a, check_crc24b, crc6, crc11, crc16, crc24a,
+    crc24b,
 };
 #[cfg(feature = "std")]
 pub use nr_segment::{BlockDecode, HarqBuffer, TbSegmenter};
