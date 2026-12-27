@@ -243,10 +243,10 @@ pub unsafe extern "C" fn wave_batch_decode_i8(
                 // SAFETY: `out` 至少 total 字节。
                 unsafe { std::ptr::copy_nonoverlapping(outcome.bits.as_ptr(), out, total) };
                 if !converged.is_null() {
-                    for b in 0..batch {
+                    for (b, &c) in outcome.converged.iter().enumerate().take(batch) {
                         // SAFETY: 调用方保证 converged 至少 batch 字节。
                         unsafe {
-                            *converged.add(b) = u8::from(outcome.converged[b]);
+                            *converged.add(b) = u8::from(c);
                         }
                     }
                 }
@@ -256,10 +256,10 @@ pub unsafe extern "C" fn wave_batch_decode_i8(
                 // SAFETY: `out` 至少 total 字节。
                 unsafe { std::ptr::copy_nonoverlapping(outcome.bits.as_ptr(), out, total) };
                 if !converged.is_null() {
-                    for b in 0..batch {
+                    for (b, &c) in outcome.converged.iter().enumerate().take(batch) {
                         // SAFETY: 调用方保证 converged 至少 batch 字节。
                         unsafe {
-                            *converged.add(b) = u8::from(outcome.converged[b]);
+                            *converged.add(b) = u8::from(c);
                         }
                     }
                 }
@@ -386,10 +386,10 @@ pub unsafe extern "C" fn wave_nr_batch_decode_f32(
         }
         let mut all = 1i32;
         if !converged.is_null() {
-            for b in 0..NR_BATCH {
+            for (b, &c) in outcome.converged.iter().enumerate().take(NR_BATCH) {
                 // SAFETY: 调用方保证 converged 至少 8 字节。
                 unsafe {
-                    *converged.add(b) = u8::from(outcome.converged[b]);
+                    *converged.add(b) = u8::from(c);
                 }
             }
         }
@@ -434,10 +434,10 @@ pub unsafe extern "C" fn wave_nr_batch_decode_i8(
         }
         let mut all = 1i32;
         if !converged.is_null() {
-            for b in 0..NR_I8_BATCH {
+            for (b, &c) in outcome.converged.iter().enumerate().take(NR_I8_BATCH) {
                 // SAFETY: 调用方保证 converged 至少 16 字节。
                 unsafe {
-                    *converged.add(b) = u8::from(outcome.converged[b]);
+                    *converged.add(b) = u8::from(c);
                 }
             }
         }
