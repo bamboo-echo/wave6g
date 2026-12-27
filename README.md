@@ -5,6 +5,8 @@
 进度快照、已完成判据、待办优先级和负结果见 [`docs/roadmap.md`](docs/roadmap.md)。
 当前全仓 **198 个测试**（`cargo test --workspace` 全绿）。
 
+分支、CI、PR 与证据规则见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
+
 ## 现在有什么
 
 | crate | 内容 | 状态 |
